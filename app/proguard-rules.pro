@@ -1,19 +1,25 @@
-# CellGuard ProGuard / R8 Rules
--keepattributes Signature,InnerClasses,EnclosingMethod,SourceFile,LineNumberTable
+# CellGuard R8 rules
+#
+# AndroidX, Compose, Room, OkHttp, and coroutines publish their own consumer rules. Keep this file
+# limited to reflection and persistence contracts owned by CellGuard so R8 can optimize the rest.
 
-# Room Database & Entities
+# Preserve metadata needed by Room and useful for deobfuscating production stack traces.
+-keepattributes Signature,InnerClasses,EnclosingMethod,RuntimeVisibleAnnotations,RuntimeInvisibleAnnotations,AnnotationDefault,SourceFile,LineNumberTable
+
+# Room resolves the generated database implementation from the database class name.
 -keep class * extends androidx.room.RoomDatabase
--keep @androidx.room.Entity class * { *; }
--dontwarn androidx.room.paging.**
 
-# OkHttp & Kotlin Coroutines
--dontwarn okhttp3.**
--dontwarn okio.**
--dontwarn org.conscrypt.**
+# These enum names are persisted in Room/DataStore and read back with Enum.valueOf(String).
+-keepclassmembers,allowoptimization enum io.github.thepoo7an.cellguard.domain.model.** {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+    public static ** *;
+}
+
+# Optional TLS providers referenced by OkHttp are not bundled with the app.
 -dontwarn org.bouncycastle.**
+-dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**
 
-# Reflection fallback for WifiManager.isWifiApEnabled (safe rootless hotspot check)
--keepclassmembers class android.net.wifi.WifiManager {
-    public boolean isWifiApEnabled();
-}
+# HotspotMonitor reflects on android.net.wifi.WifiManager.isWifiApEnabled. Framework classes are
+# outside R8's program input, so no app keep rule is required for that hidden platform method.

@@ -1,32 +1,76 @@
-# CellGuard — Smart Cellular Connectivity & Download Stability Manager
+# CellGuard
 
-Rootless, offline-first Android utility for monitoring cellular radio telemetry, internet validation, hotspot stability, HTTPS latency/jitter/packet-loss probes, download throughput simulation, and automated root-cause diagnostics.
+CellGuard is a rootless, offline-first Android utility for monitoring cellular radio telemetry, internet validation, hotspot stability, HTTPS latency/jitter/packet-loss probes, download throughput, and automated root-cause diagnostics.
 
-## Automated APK Builds (GitHub Actions)
+## Android package
 
-Every push to `main` / `master` or manual trigger in **Actions → Build & Release CellGuard APK** automatically:
-1. Installs Android SDK (`API 36.1`) & accepts licenses on `ubuntu-latest`.
-2. Runs the `NetworkDiagnosisEngine` unit tests.
-3. Builds a signed, directly installable **Debug APK** (zero secrets required).
-4. If release signing secrets are configured, also builds a signed **Release APK**.
-5. Verifies APK signatures (`apksigner verify`) and device compatibility metadata (`aapt2 dump badging`).
-6. Uploads the `.apk` and `SHA256SUMS.txt` as downloadable Artifacts.
-
-### Publishing a GitHub Release
-Push a version tag to automatically create a GitHub Release with the installable APK attached:
-```bash
-git tag v1.0.0
-git push origin v1.0.0
-```
-
-### Optional: Enabling Signed Release APKs
-Add these 3 secrets under **Repository Settings → Secrets and variables → Actions**:
-- `KEYSTORE_BASE64`: Base64-encoded `.jks` keystore containing alias `upload` (`base64 -w 0 my-upload-key.jks`)
-- `STORE_PASSWORD`: Keystore password
-- `KEY_PASSWORD`: Key password for alias `upload`
-
-## Android Device Compatibility
+- **Application ID / namespace:** `io.github.thepoo7an.cellguard`
 - **Minimum SDK:** Android 7.0 (API 24)
 - **Target SDK:** Android 16 (API 36)
-- **ABI:** Universal (all Android ARM64, ARMv7, and x86_64 devices)
-- **Hardware:** All optional features (`telephony`, `location`, `gps`, `wifi`) are marked `required="false"` so the APK installs cleanly across phones, foldables, and tablets.
+- **Version source:** [`version.properties`](version.properties)
+
+The hardware declarations for telephony, location, GPS, and Wi-Fi are optional, so the APK remains installable on phones, foldables, and tablets that do not expose every feature.
+
+## Release hardening
+
+Release builds use the optimized default Android rules plus [`app/proguard-rules.pro`](app/proguard-rules.pro):
+
+- R8 code shrinking, optimization, and obfuscation (`isMinifyEnabled = true`)
+- Android resource shrinking (`isShrinkResources = true`)
+- keep rules limited to CellGuard's Room/reflection/persisted-enum contracts
+- generated `mapping.txt`, effective R8 configuration, seeds, and usage reports retained in the CI artifact
+- APK signature and manifest metadata verification before publishing
+
+## Build locally
+
+### Prerequisites
+
+- JDK 21
+- Android SDK platform 36.1 and Build Tools 36.0.0
+
+### Debug APK
+
+```bash
+./gradlew :app:testDebugUnitTest :app:assembleDebug
+```
+
+Output: `app/build/outputs/apk/debug/app-debug.apk`
+
+### Unsigned release validation
+
+This executes R8 and resource shrinking without requiring access to the production signing key:
+
+```bash
+./gradlew :app:lintRelease :app:assembleRelease :app:bundleRelease
+```
+
+An unsigned release is a validation artifact and cannot be installed or published.
+
+### Signed release
+
+Set all three required environment variables together. `KEY_ALIAS` is optional and defaults to `upload`.
+
+```bash
+export KEYSTORE_PATH=/absolute/path/to/cellguard-upload.jks
+export STORE_PASSWORD='your-keystore-password'
+export KEY_PASSWORD='your-key-password'
+export KEY_ALIAS='upload'
+./gradlew :app:assembleRelease :app:bundleRelease
+```
+
+Never commit a keystore or signing password. Losing the release key prevents publishing compatible updates to the same application ID.
+
+## GitHub Actions
+
+[`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml) runs on pull requests and pushes to `main`:
+
+1. installs JDK 21 and Android SDK 36.1;
+2. runs all unit tests and release lint;
+3. builds a signed debug APK;
+4. builds an unsigned release APK/AAB to exercise R8 when signing secrets are unavailable;
+5. verifies R8 reports, APK metadata, and signatures;
+6. uploads APK/AAB files, SHA-256 checksums, and an R8 mapping archive.
+
+A `v*` tag is stricter: the tag must match `VERSION_NAME`, point to a commit on `main`, and have complete release-signing secrets. Only then does the workflow publish a signed GitHub Release. It will never silently publish an unsigned or debug build as a production release.
+
+See [`RELEASING.md`](RELEASING.md) for the first-release checklist and signing-secret setup.
