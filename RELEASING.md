@@ -35,7 +35,7 @@ Copy that file's content into the GitHub secret, then securely delete the tempor
 
 1. Update `VERSION_NAME` and increment `VERSION_CODE` in `version.properties`.
 2. Move the matching section in `CHANGELOG.md` from **Unreleased** to the release date.
-3. Open a pull request and require the **Android CI & Release** workflow to pass. The CI release build is intentionally unsigned when secrets are unavailable to pull requests, but R8, resource shrinking, lint, tests, and packaging still run.
+3. Open a pull request and require the **Android CI & Release** workflow to pass. When production secrets are unavailable to pull requests, CI signs the release build with a disposable CI-only key so R8 behavior can still be installed and tested. That artifact must never be published and cannot update a production-signed installation.
 4. Merge the verified commit into `main`.
 5. Optionally run **Actions → Android CI & Release → Run workflow → auto** on `main` once more.
 6. Create and push a signed or annotated version tag that exactly matches `VERSION_NAME`:

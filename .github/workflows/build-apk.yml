@@ -90,6 +90,10 @@ jobs:
               build_debug=true
               ;;
             release)
+              if [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" || "$GITHUB_REF_NAME" != "main" ]]; then
+                echo "::error::A manual production release build is allowed only from the main branch."
+                exit 1
+              fi
               build_release=true
               require_signed_release=true
               ;;
@@ -124,8 +128,9 @@ jobs:
             echo "require_signed_release=$require_signed_release"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Check release signing configuration
+      - name: Check production release signing configuration
         id: signing
+        if: steps.plan.outputs.require_signed_release == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -167,6 +172,23 @@ jobs:
           keytool -list -keystore "$RUNNER_TEMP/cellguard-upload.jks" \
             -storepass "${{ secrets.STORE_PASSWORD }}" > /dev/null
 
+      - name: Create ephemeral CI release keystore
+        if: steps.plan.outputs.build_release == 'true' && steps.signing.outputs.can_sign != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -noprompt \
+            -keystore "$RUNNER_TEMP/cellguard-ci.jks" \
+            -storetype JKS \
+            -storepass cellguard-ci-only \
+            -alias upload \
+            -keypass cellguard-ci-only \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 30 \
+            -dname "CN=CellGuard CI, O=CellGuard, C=US"
+          chmod 600 "$RUNNER_TEMP/cellguard-ci.jks"
+
       - name: Run unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
@@ -178,8 +200,13 @@ jobs:
         if: steps.plan.outputs.build_debug == 'true'
         run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
-      - name: Build unsigned R8 release APK and AAB
+      - name: Build CI-signed R8 release APK and AAB
         if: steps.plan.outputs.build_release == 'true' && steps.signing.outputs.can_sign != 'true'
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/cellguard-ci.jks
+          STORE_PASSWORD: cellguard-ci-only
+          KEY_PASSWORD: cellguard-ci-only
+          KEY_ALIAS: upload
         run: >-
           ./gradlew :app:assembleRelease :app:bundleRelease
           --no-daemon --stacktrace
@@ -289,11 +316,19 @@ jobs:
 
             if [[ "$CAN_SIGN_RELEASE" == "true" ]]; then
               release_suffix="release"
-              verify_apk "${release_apks[0]}" "CellGuard-${VERSION_LABEL}-release.apk" true
-              jarsigner -verify -strict "$release_aab" > /dev/null
             else
-              release_suffix="release-unsigned"
-              verify_apk "${release_apks[0]}" "CellGuard-${VERSION_LABEL}-release-unsigned.apk" false
+              release_suffix="release-ci"
+            fi
+            verify_apk \
+              "${release_apks[0]}" \
+              "CellGuard-${VERSION_LABEL}-${release_suffix}.apk" \
+              true
+
+            jarsigner_output=$(jarsigner -verify -certs "$release_aab" 2>&1)
+            if ! grep -Fq 'jar verified.' <<< "$jarsigner_output"; then
+              echo "$jarsigner_output"
+              echo "::error::The release AAB signature could not be verified."
+              exit 1
             fi
             cp "$release_aab" "dist/CellGuard-${VERSION_LABEL}-${release_suffix}.aab"
 
@@ -319,14 +354,14 @@ jobs:
 
           if [[ "$BUILD_RELEASE" == "true" && "$CAN_SIGN_RELEASE" != "true" ]]; then
             {
-              echo "> The release APK/AAB is intentionally unsigned because repository signing secrets are not configured. It exists only to validate R8 and release compilation. Use the signed debug APK for test installation."
+              echo "> The \`release-ci\` APK/AAB uses a temporary CI-only key because production signing secrets are not configured. It is suitable for testing R8 behavior, but must never be published and cannot update a production-signed installation."
               echo
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Remove release keystore
+      - name: Remove release keystores
         if: always()
-        run: rm -f "$RUNNER_TEMP/cellguard-upload.jks"
+        run: rm -f "$RUNNER_TEMP/cellguard-upload.jks" "$RUNNER_TEMP/cellguard-ci.jks"
 
       - name: Upload Android build artifacts
         uses: actions/upload-artifact@v7
