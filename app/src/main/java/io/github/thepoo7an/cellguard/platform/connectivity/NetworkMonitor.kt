@@ -55,9 +55,10 @@ class NetworkMonitor(private val context: Context) {
     readBatterySticky()
     updateFromActiveNetwork()
 
-    if (!networkCallbackRegistered && connectivityManager != null) {
+    val manager = connectivityManager
+    if (!networkCallbackRegistered && manager != null) {
       networkCallbackRegistered = runCatching {
-        connectivityManager.registerDefaultNetworkCallback(networkCallback)
+        manager.registerDefaultNetworkCallback(networkCallback)
       }.isSuccess
     }
     if (!batteryReceiverRegistered) {

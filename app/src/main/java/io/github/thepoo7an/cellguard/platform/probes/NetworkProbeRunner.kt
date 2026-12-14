@@ -28,6 +28,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resumeWithException
 import kotlin.math.abs
 import kotlin.math.ceil
 
@@ -389,17 +390,11 @@ class NetworkProbeRunner {
     enqueue(
       object : Callback {
         override fun onFailure(call: Call, e: IOException) {
-          val token = continuation.tryResumeWithException(e)
-          if (token != null) continuation.completeResume(token)
+          if (continuation.isActive) continuation.resumeWithException(e)
         }
 
         override fun onResponse(call: Call, response: Response) {
-          val token = continuation.tryResume(response)
-          if (token != null) {
-            continuation.completeResume(token)
-          } else {
-            response.close()
-          }
+          continuation.resume(response) { _, value, _ -> value.close() }
         }
       }
     )
