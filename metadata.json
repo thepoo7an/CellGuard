@@ -1,0 +1,6 @@
+{
+  "name": "CellGuard",
+  "description": "Smart cellular connectivity, signal telemetry, and download stability monitor for mobile hotspot users.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
