@@ -21,6 +21,7 @@ Release builds use the optimized default Android rules plus [`app/proguard-rules
 - generated `mapping.txt`, effective R8 configuration, seeds, and usage reports retained in the CI artifact
 - APK signature and manifest metadata verification before publishing
 - production signing secrets exposed only to a guarded tag build or an explicitly requested manual release build
+- Gradle 9.9.4 wrapper distribution pinned with its SHA-256 checksum
 
 ## Build locally
 
