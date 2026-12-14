@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import io.github.thepoo7an.cellguard.core.security.HttpsEndpointPolicy
 import io.github.thepoo7an.cellguard.data.local.SettingsDao
 import io.github.thepoo7an.cellguard.data.local.SettingsEntity
 import io.github.thepoo7an.cellguard.domain.model.AppSettings
@@ -57,12 +58,7 @@ class SettingsRepository(
       ?: getCurrentSettings().defaultProfile
   }
 
-  fun isValidHttpsUrl(url: String): Boolean {
-    val trimmed = url.trim()
-    return (trimmed.startsWith("https://") || trimmed.startsWith("http://")) &&
-      trimmed.length > 10 &&
-      !trimmed.contains(" ")
-  }
+  fun isValidHttpsUrl(url: String): Boolean = HttpsEndpointPolicy.isAllowed(url)
 
   private fun SettingsEntity.toDomain(): AppSettings = AppSettings(
     defaultProfile = runCatching { MonitoringProfile.valueOf(defaultProfile) }
@@ -70,11 +66,11 @@ class SettingsRepository(
     normalIntervalSec = normalIntervalSec,
     downloadIntervalSec = downloadIntervalSec,
     diagnosticIntervalSec = diagnosticIntervalSec,
-    probeUrl = probeUrl.ifBlank { DefaultEndpoints.DEFAULT_PROBE_URL },
-    downloadUrl = downloadUrl.ifBlank { DefaultEndpoints.DEFAULT_DOWNLOAD_URL },
+    probeUrl = HttpsEndpointPolicy.allowedOrDefault(probeUrl, DefaultEndpoints.DEFAULT_PROBE_URL),
+    downloadUrl = HttpsEndpointPolicy.allowedOrDefault(downloadUrl, DefaultEndpoints.DEFAULT_DOWNLOAD_URL),
     defaultDownloadSizeMb = defaultDownloadSizeMb,
     latencyAlertThresholdMs = latencyAlertThresholdMs,
-    packetLossAlertThresholdPct = packetLossAlertThresholdPct,
+    probeFailureAlertThresholdPct = probeFailureAlertThresholdPct,
     highTempThresholdC = highTempThresholdC,
     cellChangeAlertEnabled = cellChangeAlertEnabled,
     qualityAlertsEnabled = qualityAlertsEnabled,
@@ -87,11 +83,11 @@ class SettingsRepository(
     normalIntervalSec = normalIntervalSec.coerceIn(5, 120),
     downloadIntervalSec = downloadIntervalSec.coerceIn(5, 120),
     diagnosticIntervalSec = diagnosticIntervalSec.coerceIn(3, 60),
-    probeUrl = probeUrl.trim(),
-    downloadUrl = downloadUrl.trim(),
+    probeUrl = HttpsEndpointPolicy.allowedOrDefault(probeUrl, DefaultEndpoints.DEFAULT_PROBE_URL),
+    downloadUrl = HttpsEndpointPolicy.allowedOrDefault(downloadUrl, DefaultEndpoints.DEFAULT_DOWNLOAD_URL),
     defaultDownloadSizeMb = defaultDownloadSizeMb.coerceIn(5, 250),
     latencyAlertThresholdMs = latencyAlertThresholdMs.coerceIn(40, 2000),
-    packetLossAlertThresholdPct = packetLossAlertThresholdPct.coerceIn(1, 50),
+    probeFailureAlertThresholdPct = probeFailureAlertThresholdPct.coerceIn(1, 50),
     highTempThresholdC = highTempThresholdC.coerceIn(36.0, 55.0),
     cellChangeAlertEnabled = cellChangeAlertEnabled,
     qualityAlertsEnabled = qualityAlertsEnabled,

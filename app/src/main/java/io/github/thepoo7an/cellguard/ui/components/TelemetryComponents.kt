@@ -244,18 +244,19 @@ fun RadarSignalGauge(
 
 @Composable
 fun RatioArcGauge(
-  ratioPct: Double,
+  ratioPct: Double?,
   label: String,
   modifier: Modifier = Modifier,
   size: Dp = 112.dp,
 ) {
-  val clamped = (ratioPct / 100.0).toFloat().coerceIn(0f, 1f)
+  val clamped = ((ratioPct ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f)
   val animatedSweep by animateFloatAsState(
     targetValue = clamped * 270f,
     animationSpec = spring(stiffness = Spring.StiffnessLow),
     label = "ratio_sweep",
   )
   val color = when {
+    ratioPct == null -> TextMuted
     ratioPct >= 90.0 -> SignalEmerald
     ratioPct >= 75.0 -> TacticalAmber
     else -> FaultCrimson
@@ -281,7 +282,7 @@ fun RatioArcGauge(
     }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
       Text(
-        text = "${"%.0f".format(ratioPct)}%",
+        text = ratioPct?.let { "${"%.0f".format(it)}%" } ?: "--",
         style = TelemetryMetricMedium,
         color = color,
       )

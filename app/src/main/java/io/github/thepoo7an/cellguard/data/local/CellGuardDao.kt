@@ -65,6 +65,9 @@ interface NetworkSampleDao {
 
   @Query("SELECT COUNT(*) FROM network_samples")
   fun observeTotalCount(): Flow<Int>
+
+  @Query("SELECT MAX(timestamp) FROM network_samples WHERE sessionId = :sessionId")
+  suspend fun getLatestTimestampForSession(sessionId: String): Long?
 }
 
 @Dao

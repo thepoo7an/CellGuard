@@ -62,8 +62,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.thepoo7an.cellguard.R
+import io.github.thepoo7an.cellguard.domain.model.AdvicePriority
 import io.github.thepoo7an.cellguard.domain.model.HotspotState
 import io.github.thepoo7an.cellguard.domain.model.MonitoringProfile
+import io.github.thepoo7an.cellguard.domain.model.OptimizationAdvice
 import io.github.thepoo7an.cellguard.domain.model.SessionStatus
 import io.github.thepoo7an.cellguard.ui.components.AlertBannerCard
 import io.github.thepoo7an.cellguard.ui.components.FreshnessChip
@@ -142,6 +144,17 @@ fun DashboardScreen(
     // Signal Radar + Internet Path Split Card
     item {
       SignalAndInternetCard(state = state)
+    }
+
+    if (state.optimizationAdvice.isNotEmpty()) {
+      item {
+        OptimizationAdviceCard(
+          advice = state.optimizationAdvice,
+          onOpenMobileNetworkSettings = {
+            runCatching { context.startActivity(viewModel.createMobileNetworkSettingsIntent()) }
+          },
+        )
+      }
     }
 
     // Hotspot Monitor Card (CG-05 Honest Rootless Reporting)
@@ -277,7 +290,7 @@ private fun SessionControlHeroCard(
           ) {
             Column {
               Text(
-                text = "SESSION DURATION",
+                text = "ACTIVE MONITORING TIME",
                 style = MaterialTheme.typography.labelSmall,
                 color = TextSecondary,
               )
@@ -494,6 +507,72 @@ private fun SignalAndInternetCard(state: DashboardUiState) {
 }
 
 @Composable
+private fun OptimizationAdviceCard(
+  advice: List<OptimizationAdvice>,
+  onOpenMobileNetworkSettings: () -> Unit,
+) {
+  TelemetryCard {
+    Text("CONNECTION ACTIONS", style = MaterialTheme.typography.labelMedium, color = TacticalAmber)
+    Spacer(Modifier.height(6.dp))
+    Text(
+      "CellGuard cannot amplify RF power, select a tower, or bypass carrier tethering controls. These actions use measurements and Android controls available to a normal app.",
+      style = MaterialTheme.typography.bodySmall,
+      color = TextSecondary,
+    )
+    Spacer(Modifier.height(10.dp))
+    advice.take(3).forEachIndexed { index, item ->
+      if (index > 0) Spacer(Modifier.height(10.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Top,
+      ) {
+        StatusPill(
+          text = when (item.priority) {
+            AdvicePriority.URGENT -> "NOW"
+            AdvicePriority.ACTION -> "TRY"
+            AdvicePriority.GOOD -> "GOOD"
+            AdvicePriority.LIMITATION -> "LIMIT"
+          },
+          accentColor = when (item.priority) {
+            AdvicePriority.URGENT -> FaultCrimson
+            AdvicePriority.ACTION -> TacticalAmber
+            AdvicePriority.GOOD -> SignalEmerald
+            AdvicePriority.LIMITATION -> TextMuted
+          },
+          containerColor = when (item.priority) {
+            AdvicePriority.URGENT -> FaultCrimsonContainer
+            AdvicePriority.ACTION -> TacticalAmberContainer
+            AdvicePriority.GOOD -> SignalEmeraldContainer
+            AdvicePriority.LIMITATION -> MaterialTheme.colorScheme.surfaceContainerHigh
+          },
+        )
+        Column(modifier = Modifier.weight(1f)) {
+          Text(item.title, style = MaterialTheme.typography.titleSmall, color = Color.White)
+          Text(item.action, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+          Text(item.rationale, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+        }
+      }
+    }
+    if (advice.any { item ->
+        (item.priority == AdvicePriority.URGENT || item.priority == AdvicePriority.ACTION) &&
+          (item.action.contains("LTE", ignoreCase = true) ||
+            item.action.contains("5G", ignoreCase = true) ||
+            item.action.contains("network mode", ignoreCase = true))
+      }
+    ) {
+      Spacer(Modifier.height(10.dp))
+      OutlinedButton(
+        onClick = onOpenMobileNetworkSettings,
+        modifier = Modifier.fillMaxWidth(),
+      ) {
+        Text("Open mobile network settings")
+      }
+    }
+  }
+}
+
+@Composable
 private fun HotspotStatusCard(
   state: DashboardUiState,
   onOpenHotspotSettings: () -> Unit,
@@ -633,7 +712,7 @@ private fun QuickStabilityCard(
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
       MetricKeyValue(
-        label = "Median RTT",
+        label = "HTTPS Median",
         value = probe?.medianLatencyMs?.let { "${it.toInt()} ms" } ?: "--",
         valueColor = when {
           probe?.medianLatencyMs == null -> TextMuted
@@ -644,17 +723,17 @@ private fun QuickStabilityCard(
         modifier = Modifier.weight(1f),
       )
       MetricKeyValue(
-        label = "Jitter",
+        label = "Variation",
         value = probe?.jitterMs?.let { "${"%.1f".format(it)} ms" } ?: "--",
         modifier = Modifier.weight(1f),
       )
       MetricKeyValue(
-        label = "Packet Loss",
-        value = probe?.let { "${"%.0f".format(it.packetLossPercent)}%" } ?: "--",
+        label = "Probe Failure",
+        value = probe?.let { "${"%.0f".format(it.probeFailurePercent)}%" } ?: "--",
         valueColor = when {
           probe == null -> TextMuted
-          probe.packetLossPercent == 0.0 -> SignalEmerald
-          probe.packetLossPercent < 5.0 -> TacticalAmber
+          probe.probeFailurePercent == 0.0 -> SignalEmerald
+          probe.probeFailurePercent < 5.0 -> TacticalAmber
           else -> FaultCrimson
         },
         modifier = Modifier.weight(1f),
@@ -665,7 +744,7 @@ private fun QuickStabilityCard(
     TelemetryLineChart(
       values = state.liveLatencyHistory,
       lineColor = TacticalAmber,
-      emptyLabel = "Run a Quick Probe or start a Session to chart latency",
+      emptyLabel = "Run a Quick Probe or start a Session to chart HTTPS response time",
     )
 
     Spacer(modifier = Modifier.height(10.dp))

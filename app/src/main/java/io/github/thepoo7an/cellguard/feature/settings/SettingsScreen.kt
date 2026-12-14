@@ -170,7 +170,7 @@ fun SettingsScreen(
         }
         Spacer(modifier = Modifier.height(10.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-          Text("Download Profile Check Interval", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+          Text("Pause Between Download-Profile Batches", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
           Text("${settings.downloadIntervalSec}s", style = MaterialTheme.typography.labelMedium, color = TacticalAmber)
         }
         Slider(
@@ -270,7 +270,7 @@ fun SettingsScreen(
         ) {
           Column(modifier = Modifier.weight(1f)) {
             Text("Quality Degradation Alerts", style = MaterialTheme.typography.bodyMedium)
-            Text("Notify on latency spikes, packet loss, or overheating", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Text("Notify on slow HTTPS responses, probe failures, or overheating", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
           }
           Switch(
             checked = settings.qualityAlertsEnabled,
@@ -300,7 +300,7 @@ fun SettingsScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-          Text("High Latency Threshold", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+          Text("Slow HTTPS Response Threshold", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
           Text("${settings.latencyAlertThresholdMs} ms", style = MaterialTheme.typography.labelMedium, color = TacticalAmber)
         }
         Slider(
@@ -308,7 +308,7 @@ fun SettingsScreen(
           onValueChange = {
             viewModel.updateAlertThresholds(
               latencyMs = it.roundToInt(),
-              lossPct = settings.packetLossAlertThresholdPct,
+              failurePct = settings.probeFailureAlertThresholdPct,
               tempC = settings.highTempThresholdC,
             )
           },
@@ -317,15 +317,15 @@ fun SettingsScreen(
         )
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-          Text("Packet Loss Alert Threshold", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
-          Text("${settings.packetLossAlertThresholdPct}%", style = MaterialTheme.typography.labelMedium, color = FaultCrimson)
+          Text("HTTPS Probe Failure Threshold", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+          Text("${settings.probeFailureAlertThresholdPct}%", style = MaterialTheme.typography.labelMedium, color = FaultCrimson)
         }
         Slider(
-          value = settings.packetLossAlertThresholdPct.toFloat(),
+          value = settings.probeFailureAlertThresholdPct.toFloat(),
           onValueChange = {
             viewModel.updateAlertThresholds(
               latencyMs = settings.latencyAlertThresholdMs,
-              lossPct = it.roundToInt(),
+              failurePct = it.roundToInt(),
               tempC = settings.highTempThresholdC,
             )
           },

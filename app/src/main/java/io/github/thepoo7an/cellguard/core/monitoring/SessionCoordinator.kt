@@ -3,6 +3,7 @@ package io.github.thepoo7an.cellguard.core.monitoring
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.SystemClock
 import io.github.thepoo7an.cellguard.core.notifications.CellGuardNotificationManager
 import io.github.thepoo7an.cellguard.data.local.NetworkSampleEntity
 import io.github.thepoo7an.cellguard.data.local.SessionEntity
@@ -10,6 +11,7 @@ import io.github.thepoo7an.cellguard.data.local.SessionEventEntity
 import io.github.thepoo7an.cellguard.data.local.SignalSampleEntity
 import io.github.thepoo7an.cellguard.data.repository.SessionRepository
 import io.github.thepoo7an.cellguard.data.repository.SettingsRepository
+import io.github.thepoo7an.cellguard.domain.analyzer.SessionDurationCalculator
 import io.github.thepoo7an.cellguard.domain.model.AlertSeverity
 import io.github.thepoo7an.cellguard.domain.model.EventType
 import io.github.thepoo7an.cellguard.domain.model.HotspotState
@@ -23,10 +25,12 @@ import io.github.thepoo7an.cellguard.platform.probes.NetworkProbeRunner
 import io.github.thepoo7an.cellguard.platform.telephony.CellularMonitor
 import io.github.thepoo7an.cellguard.platform.tethering.HotspotMonitor
 import io.github.thepoo7an.cellguard.service.monitoring.MonitoringForegroundService
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -34,6 +38,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 class SessionCoordinator(
@@ -46,7 +52,16 @@ class SessionCoordinator(
   private val probeRunner: NetworkProbeRunner,
   private val notificationManager: CellGuardNotificationManager,
 ) {
+  companion object {
+    private const val QUALITY_ALERT_COOLDOWN_MS = 2 * 60_000L
+    private const val NETWORK_ALERT_COOLDOWN_MS = 30_000L
+  }
+
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val sessionMutex = Mutex()
+  private val bufferFlushMutex = Mutex()
+  private val initializationComplete = CompletableDeferred<Unit>()
+  private val alertRateLimiter = AlertRateLimiter()
 
   private val _activeSession = MutableStateFlow<SessionEntity?>(null)
   val activeSession: StateFlow<SessionEntity?> = _activeSession.asStateFlow()
@@ -75,14 +90,20 @@ class SessionCoordinator(
 
   private var samplingJob: Job? = null
   private var timerJob: Job? = null
-  private var lastHighTempAlertMs = 0L
+  @Volatile private var appInForeground = false
   private var lastCellChangeTimestampMs = 0L
 
   init {
     setupPlatformEventListeners()
     scope.launch {
-      _selectedProfile.value = settingsRepository.getLastSelectedProfile()
-      restoreOpenSessionIfNeeded()
+      try {
+        _selectedProfile.value = settingsRepository.getLastSelectedProfile()
+        val settings = settingsRepository.getCurrentSettings()
+        sessionRepository.pruneOldSessions(settings.retentionDays)
+        restoreOpenSessionIfNeeded()
+      } finally {
+        initializationComplete.complete(Unit)
+      }
     }
   }
 
@@ -90,6 +111,45 @@ class SessionCoordinator(
     cellularMonitor.start()
     networkMonitor.start()
     hotspotMonitor.refresh()
+  }
+
+  fun onAppForegrounded() {
+    appInForeground = true
+    startPassiveTelemetry()
+  }
+
+  fun onAppBackgrounded() {
+    appInForeground = false
+    stopPassiveTelemetryIfIdle()
+  }
+
+  fun stopPassiveTelemetryIfIdle() {
+    if (_activeSession.value?.status != SessionStatus.ACTIVE.name) {
+      cellularMonitor.stop()
+      networkMonitor.stop()
+    }
+  }
+
+  /** Re-attaches monitoring after Android recreates the sticky foreground service/process. */
+  fun onForegroundServiceStarted() {
+    scope.launch {
+      initializationComplete.await()
+      val active = _activeSession.value
+      if (active == null) {
+        stopForegroundServiceSafe()
+        return@launch
+      }
+      if (active.status == SessionStatus.ACTIVE.name) {
+        startPassiveTelemetry()
+        if (samplingJob?.isActive != true) startLoops()
+      } else if (active.status == SessionStatus.PAUSED.name) {
+        notificationManager.updateMonitoringNotification(
+          profileLabel = profileTitle(active.profile),
+          statusLine = "Session paused",
+          isPaused = true,
+        )
+      }
+    }
   }
 
   fun selectProfile(profile: MonitoringProfile) {
@@ -105,90 +165,123 @@ class SessionCoordinator(
 
   fun startSession(profile: MonitoringProfile = _selectedProfile.value) {
     scope.launch {
-      val existing = _activeSession.value
-      if (existing != null && existing.status == SessionStatus.ACTIVE.name) return@launch
+      initializationComplete.await()
+      sessionMutex.withLock {
+        val existing = _activeSession.value
+        if (existing != null) return@withLock
 
-      _selectedProfile.value = profile
-      startPassiveTelemetry()
-      val cell = cellularMonitor.snapshot.value
-      val net = networkMonitor.snapshot.value
-      val hotspot = hotspotMonitor.refresh()
-      val now = System.currentTimeMillis()
+        _selectedProfile.value = profile
+        startPassiveTelemetry()
+        val cell = cellularMonitor.snapshot.value
+        val net = networkMonitor.snapshot.value
+        val hotspot = hotspotMonitor.refresh()
+        val now = System.currentTimeMillis()
 
-      val session = SessionEntity(
-        id = UUID.randomUUID().toString(),
-        startedAt = now,
-        endedAt = null,
-        profile = profile.name,
-        operatorName = cell.operatorName,
-        networkType = cell.networkType,
-        simSlot = cell.simSlot,
-        hotspotMode = hotspot.state.name,
-        status = SessionStatus.ACTIVE.name,
-        monitoringDataBytes = 0L,
-        startBatteryPercent = net.batteryPercent,
-        endBatteryPercent = net.batteryPercent,
-      )
-      sessionRepository.createSession(session)
-      _activeSession.value = session
-      _elapsedSeconds.value = 0L
-      _liveSignalHistory.value = emptyList()
-      _liveLatencyHistory.value = emptyList()
+        val session = SessionEntity(
+          id = UUID.randomUUID().toString(),
+          startedAt = now,
+          endedAt = null,
+          profile = profile.name,
+          operatorName = cell.operatorName,
+          networkType = cell.networkType,
+          simSlot = cell.simSlot,
+          hotspotMode = hotspot.state.name,
+          status = SessionStatus.ACTIVE.name,
+          monitoringDataBytes = 0L,
+          startBatteryPercent = net.batteryPercent,
+          endBatteryPercent = net.batteryPercent,
+        )
+        sessionRepository.createSession(session)
+        _activeSession.value = session
+        _elapsedSeconds.value = 0L
+        _liveSignalHistory.value = emptyList()
+        _liveLatencyHistory.value = emptyList()
+        lastCellChangeTimestampMs = 0L
+        alertRateLimiter.reset()
 
-      startForegroundServiceSafe(MonitoringForegroundService.ACTION_START)
-      startLoops(session)
+        startForegroundServiceSafe(MonitoringForegroundService.ACTION_START)
+        startLoops()
+      }
     }
   }
 
   fun pauseSession(reason: String = "Paused by user") {
     scope.launch {
-      val current = _activeSession.value ?: return@launch
-      if (current.status != SessionStatus.ACTIVE.name) return@launch
-      samplingJob?.cancel()
-      timerJob?.cancel()
-      flushBuffers()
+      initializationComplete.await()
+      sessionMutex.withLock {
+        val current = _activeSession.value ?: return@withLock
+        if (current.status != SessionStatus.ACTIVE.name) return@withLock
+        samplingJob?.cancelAndJoin()
+        timerJob?.cancelAndJoin()
+        flushBuffers()
 
-      val updated = current.copy(
-        status = SessionStatus.PAUSED.name,
-        endBatteryPercent = networkMonitor.snapshot.value.batteryPercent,
-      )
-      sessionRepository.updateSession(updated)
-      sessionRepository.insertEvent(
-        SessionEventEntity(
-          sessionId = updated.id,
-          timestamp = System.currentTimeMillis(),
-          eventType = EventType.SESSION_PAUSED.name,
-          severity = AlertSeverity.INFO.name,
-          title = "Session Paused",
-          details = reason,
+        val updated = current.copy(
+          status = SessionStatus.PAUSED.name,
+          endBatteryPercent = networkMonitor.snapshot.value.batteryPercent ?: current.endBatteryPercent,
         )
-      )
-      _activeSession.value = updated
-      notificationManager.updateMonitoringNotification(
-        profileLabel = updated.profile,
-        statusLine = reason,
-        isPaused = true,
-      )
+        sessionRepository.updateSessionWithEvent(
+          session = updated,
+          event = SessionEventEntity(
+            sessionId = updated.id,
+            timestamp = System.currentTimeMillis(),
+            eventType = EventType.SESSION_PAUSED.name,
+            severity = AlertSeverity.INFO.name,
+            title = "Session Paused",
+            details = reason,
+          ),
+        )
+        _activeSession.value = updated
+        notificationManager.updateMonitoringNotification(
+          profileLabel = profileTitle(updated.profile),
+          statusLine = reason,
+          isPaused = true,
+        )
+        if (!appInForeground) stopPassiveTelemetryIfIdle()
+      }
     }
   }
 
   fun resumeSession() {
     scope.launch {
-      val current = _activeSession.value ?: return@launch
-      if (current.status != SessionStatus.PAUSED.name) return@launch
-      val resumed = current.copy(status = SessionStatus.ACTIVE.name)
-      sessionRepository.updateSession(resumed)
-      _activeSession.value = resumed
-      startForegroundServiceSafe(MonitoringForegroundService.ACTION_START)
-      startLoops(resumed)
+      initializationComplete.await()
+      sessionMutex.withLock {
+        val current = _activeSession.value ?: return@withLock
+        if (current.status != SessionStatus.PAUSED.name) return@withLock
+        val resumedAt = System.currentTimeMillis()
+        val resumed = current.copy(status = SessionStatus.ACTIVE.name)
+        sessionRepository.updateSessionWithEvent(
+          session = resumed,
+          event = SessionEventEntity(
+            sessionId = resumed.id,
+            timestamp = resumedAt,
+            eventType = EventType.SESSION_RESUMED.name,
+            severity = AlertSeverity.INFO.name,
+            title = "Session Resumed",
+            details = "Monitoring resumed",
+          ),
+        )
+        _activeSession.value = resumed
+        lastCellChangeTimestampMs = 0L
+        startPassiveTelemetry()
+        startForegroundServiceSafe(MonitoringForegroundService.ACTION_START)
+        startLoops()
+      }
     }
   }
 
   fun stopSession(reason: String = "Stopped by user") {
-    scope.launch {
-      val current = _activeSession.value ?: return@launch
-      samplingJob?.cancel()
-      timerJob?.cancel()
+    scope.launch { stopSessionAndAwait(reason) }
+  }
+
+  suspend fun stopSessionAndAwait(
+    reason: String,
+    stopServiceWhenDone: Boolean = true,
+  ) {
+    initializationComplete.await()
+    sessionMutex.withLock {
+      val current = _activeSession.value ?: return@withLock
+      samplingJob?.cancelAndJoin()
+      timerJob?.cancelAndJoin()
       flushBuffers()
 
       val now = System.currentTimeMillis()
@@ -197,20 +290,23 @@ class SessionCoordinator(
         status = SessionStatus.COMPLETED.name,
         endBatteryPercent = networkMonitor.snapshot.value.batteryPercent ?: current.endBatteryPercent,
       )
-      sessionRepository.updateSession(completed)
-      sessionRepository.insertEvent(
-        SessionEventEntity(
+      sessionRepository.updateSessionWithEvent(
+        session = completed,
+        event = SessionEventEntity(
           sessionId = completed.id,
           timestamp = now,
           eventType = EventType.SESSION_STOPPED.name,
           severity = AlertSeverity.INFO.name,
           title = "Session Completed",
           details = reason,
-        )
+        ),
       )
       _activeSession.value = null
       _elapsedSeconds.value = 0L
-      stopForegroundServiceSafe()
+      val retentionDays = settingsRepository.getCurrentSettings().retentionDays
+      sessionRepository.pruneOldSessions(retentionDays)
+      if (stopServiceWhenDone) stopForegroundServiceSafe()
+      if (!appInForeground) stopPassiveTelemetryIfIdle()
     }
   }
 
@@ -219,67 +315,134 @@ class SessionCoordinator(
     result.medianLatencyMs?.let { lat ->
       _liveLatencyHistory.update { (it + lat).takeLast(30) }
     }
-    val session = _activeSession.value ?: return
     val net = networkMonitor.snapshot.value
-    val updatedSession = session.copy(
-      monitoringDataBytes = session.monitoringDataBytes + result.bytesTransferred,
-      endBatteryPercent = net.batteryPercent ?: session.endBatteryPercent,
-    )
-    _activeSession.value = updatedSession
-    sessionRepository.updateSession(updatedSession)
+    val updatedSession = sessionMutex.withLock {
+      val session = _activeSession.value ?: return@withLock null
+      val updated = session.copy(
+        monitoringDataBytes = session.monitoringDataBytes + result.bytesTransferred,
+        endBatteryPercent = net.batteryPercent ?: session.endBatteryPercent,
+      )
+      val sample = NetworkSampleEntity(
+        sessionId = updated.id,
+        timestamp = result.timestamp,
+        internetValidated = net.internetValidated,
+        transportType = net.transportType,
+        latencyMs = result.medianLatencyMs,
+        jitterMs = result.jitterMs,
+        probeFailurePercent = result.probeFailurePercent,
+        probeTarget = result.targetUrl,
+        deviceTempC = net.batteryTempC,
+      )
+      sessionRepository.updateSessionAndInsertNetworkSample(updated, sample)
+      _activeSession.value = updated
+      updated
+    } ?: return
 
-    val sample = NetworkSampleEntity(
-      sessionId = session.id,
-      timestamp = result.timestamp,
-      internetValidated = net.internetValidated,
-      transportType = net.transportType,
-      latencyMs = result.medianLatencyMs,
-      jitterMs = result.jitterMs,
-      packetLossPercent = result.packetLossPercent,
-      probeTarget = result.targetUrl,
-      deviceTempC = net.batteryTempC,
-    )
-    sessionRepository.insertNetworkSamplesBatch(listOf(sample))
-    evaluateQualityAlerts(session.id, result, net)
+    evaluateQualityAlerts(updatedSession.id, result, net)
   }
 
   suspend fun recordDownloadTestSample(avgMbps: Double, bytesTransferred: Long, targetUrl: String) {
-    val session = _activeSession.value ?: return
     val net = networkMonitor.snapshot.value
-    val sample = NetworkSampleEntity(
-      sessionId = session.id,
-      timestamp = System.currentTimeMillis(),
-      internetValidated = net.internetValidated,
-      transportType = net.transportType,
-      downloadMbps = avgMbps,
-      probeTarget = targetUrl,
-      deviceTempC = net.batteryTempC,
-    )
-    sessionRepository.insertNetworkSamplesBatch(listOf(sample))
-    val updated = session.copy(
-      monitoringDataBytes = session.monitoringDataBytes + bytesTransferred,
-    )
-    _activeSession.value = updated
-    sessionRepository.updateSession(updated)
+    sessionMutex.withLock {
+      val session = _activeSession.value ?: return@withLock
+      val updated = session.copy(
+        monitoringDataBytes = session.monitoringDataBytes + bytesTransferred,
+        endBatteryPercent = net.batteryPercent ?: session.endBatteryPercent,
+      )
+      val sample = NetworkSampleEntity(
+        sessionId = updated.id,
+        timestamp = System.currentTimeMillis(),
+        internetValidated = net.internetValidated,
+        transportType = net.transportType,
+        downloadMbps = avgMbps,
+        probeTarget = targetUrl,
+        deviceTempC = net.batteryTempC,
+      )
+      sessionRepository.updateSessionAndInsertNetworkSample(updated, sample)
+      _activeSession.value = updated
+    }
   }
 
   private suspend fun restoreOpenSessionIfNeeded() {
     val open = sessionRepository.getOpenSession() ?: return
+    val now = System.currentTimeMillis()
+    if (open.status == SessionStatus.ACTIVE.name) {
+      val settings = settingsRepository.getCurrentSettings()
+      val profile = runCatching { MonitoringProfile.valueOf(open.profile) }
+        .getOrDefault(MonitoringProfile.DOWNLOAD)
+      val lastEvidenceAt = sessionRepository.getLatestNetworkSampleTimestamp(open.id)
+        ?: open.startedAt
+      if (
+        SessionContinuityPolicy.isStale(
+          nowMs = now,
+          lastEvidenceAtMs = lastEvidenceAt,
+          intervalSec = settings.intervalFor(profile),
+        )
+      ) {
+        val interrupted = open.copy(
+          endedAt = lastEvidenceAt.coerceAtLeast(open.startedAt),
+          status = SessionStatus.INTERRUPTED.name,
+        )
+        sessionRepository.updateSessionWithEvent(
+          session = interrupted,
+          event = SessionEventEntity(
+            sessionId = open.id,
+            timestamp = lastEvidenceAt.coerceAtLeast(open.startedAt),
+            eventType = EventType.SESSION_INTERRUPTED.name,
+            severity = AlertSeverity.WARNING.name,
+            title = "Session Interrupted",
+            details = "Monitoring did not resume within the continuity window; the report ends at the last recorded network sample.",
+          ),
+        )
+        return
+      }
+    }
+
     _activeSession.value = open
-    _elapsedSeconds.value = ((System.currentTimeMillis() - open.startedAt) / 1000L).coerceAtLeast(0L)
+    var events = sessionRepository.getSessionEventsAsc(open.id)
+    val lastPauseTransition = events.lastOrNull {
+      it.eventType == EventType.SESSION_PAUSED.name ||
+        it.eventType == EventType.SESSION_RESUMED.name
+    }
+    if (
+      open.status == SessionStatus.ACTIVE.name &&
+      lastPauseTransition?.eventType == EventType.SESSION_PAUSED.name
+    ) {
+      val inferredResume = SessionEventEntity(
+        sessionId = open.id,
+        timestamp = now,
+        eventType = EventType.SESSION_RESUMED.name,
+        severity = AlertSeverity.INFO.name,
+        title = "Session Reattached",
+        details = "Monitoring resumed after process restoration",
+      )
+      sessionRepository.insertEvent(inferredResume)
+      events = events + inferredResume
+    }
+    _elapsedSeconds.value = SessionDurationCalculator.activeDurationMs(
+      startedAt = open.startedAt,
+      endedAt = now,
+      events = events,
+    ) / 1000L
     if (open.status == SessionStatus.ACTIVE.name) {
       startPassiveTelemetry()
-      startLoops(open)
+      startForegroundServiceSafe(MonitoringForegroundService.ACTION_START)
+      startLoops()
     }
   }
 
-  private fun startLoops(session: SessionEntity) {
+  private fun startLoops() {
     timerJob?.cancel()
     timerJob = scope.launch {
+      var accumulatedMs = _elapsedSeconds.value * 1000L
+      var lastTickMs = SystemClock.elapsedRealtime()
       while (isActive) {
         val active = _activeSession.value
         if (active == null || active.status != SessionStatus.ACTIVE.name) break
-        _elapsedSeconds.value = ((System.currentTimeMillis() - active.startedAt) / 1000L).coerceAtLeast(0L)
+        val nowTickMs = SystemClock.elapsedRealtime()
+        accumulatedMs += (nowTickMs - lastTickMs).coerceAtLeast(0L)
+        lastTickMs = nowTickMs
+        _elapsedSeconds.value = accumulatedMs / 1000L
         delay(1000L)
       }
     }
@@ -321,7 +484,7 @@ class SessionCoordinator(
             medianLatencyMs = null,
             p95LatencyMs = null,
             jitterMs = null,
-            packetLossPercent = 100.0,
+            probeFailurePercent = 100.0,
             bytesTransferred = 0L,
             attempts = emptyList(),
           )
@@ -332,53 +495,61 @@ class SessionCoordinator(
         }
 
         val now = System.currentTimeMillis()
-        val signalEntity = SignalSampleEntity(
-          sessionId = currentSession.id,
-          timestamp = now,
-          cellId = cell.cellId,
-          pci = cell.pci,
-          band = cell.band,
-          rsrp = cell.rsrp,
-          rsrq = cell.rsrq,
-          sinr = cell.sinr,
-          signalLevel = cell.signalLevel,
-          networkType = cell.networkType,
-          freshness = cell.freshness.name,
-        )
-        val networkEntity = NetworkSampleEntity(
-          sessionId = currentSession.id,
-          timestamp = now,
-          internetValidated = net.internetValidated,
-          transportType = net.transportType,
-          latencyMs = probeResult.medianLatencyMs,
-          jitterMs = probeResult.jitterMs,
-          packetLossPercent = probeResult.packetLossPercent,
-          probeTarget = probeResult.targetUrl,
-          deviceTempC = net.batteryTempC,
-        )
-
         var shouldFlush = false
-        synchronized(bufferLock) {
-          signalBuffer.add(signalEntity)
-          networkBuffer.add(networkEntity)
-          if (signalBuffer.size >= 3) shouldFlush = true
-        }
+        val updatedSession = sessionMutex.withLock {
+          val latest = _activeSession.value
+          if (latest == null || latest.id != currentSession.id || latest.status != SessionStatus.ACTIVE.name) {
+            return@withLock null
+          }
+
+          val signalEntity = SignalSampleEntity(
+            sessionId = latest.id,
+            timestamp = now,
+            cellId = cell.cellId,
+            pci = cell.pci,
+            band = cell.band,
+            rsrp = cell.rsrp,
+            rsrq = cell.rsrq,
+            sinr = cell.sinr,
+            signalLevel = cell.signalLevel,
+            networkType = cell.networkType,
+            freshness = cell.freshness.name,
+          )
+          val networkEntity = NetworkSampleEntity(
+            sessionId = latest.id,
+            timestamp = now,
+            internetValidated = net.internetValidated,
+            transportType = net.transportType,
+            latencyMs = probeResult.medianLatencyMs,
+            jitterMs = probeResult.jitterMs,
+            probeFailurePercent = probeResult.probeFailurePercent,
+            probeTarget = probeResult.targetUrl,
+            deviceTempC = net.batteryTempC,
+          )
+          synchronized(bufferLock) {
+            signalBuffer.add(signalEntity)
+            networkBuffer.add(networkEntity)
+            shouldFlush = signalBuffer.size >= 3
+          }
+
+          val updated = latest.copy(
+            operatorName = cell.operatorName ?: latest.operatorName,
+            networkType = cell.networkType,
+            hotspotMode = hotspot.state.name,
+            monitoringDataBytes = latest.monitoringDataBytes + probeResult.bytesTransferred,
+            endBatteryPercent = net.batteryPercent ?: latest.endBatteryPercent,
+          )
+          _activeSession.value = updated
+          sessionRepository.updateSession(updated)
+          updated
+        } ?: break
+
         if (shouldFlush) flushBuffers()
-
-        val updatedSession = currentSession.copy(
-          operatorName = cell.operatorName ?: currentSession.operatorName,
-          networkType = cell.networkType,
-          hotspotMode = hotspot.state.name,
-          monitoringDataBytes = currentSession.monitoringDataBytes + probeResult.bytesTransferred,
-          endBatteryPercent = net.batteryPercent ?: currentSession.endBatteryPercent,
-        )
-        _activeSession.value = updatedSession
-        sessionRepository.updateSession(updatedSession)
-
-        evaluateQualityAlerts(currentSession.id, probeResult, net)
+        evaluateQualityAlerts(updatedSession.id, probeResult, net)
 
         val rsrpText = cell.rsrp?.let { "${it} dBm" } ?: cell.freshness.label
-        val latText = probeResult.medianLatencyMs?.let { "${it.toInt()} ms" } ?: "Loss ${probeResult.packetLossPercent.toInt()}%"
+        val latText = probeResult.medianLatencyMs?.let { "HTTPS ${it.toInt()} ms" }
+          ?: "Probe fail ${probeResult.probeFailurePercent.toInt()}%"
         notificationManager.updateMonitoringNotification(
           profileLabel = profile.title,
           statusLine = "${net.statusLabel} • $rsrpText • $latText",
@@ -391,16 +562,19 @@ class SessionCoordinator(
   }
 
   private suspend fun flushBuffers() {
-    val sigToSave: List<SignalSampleEntity>
-    val netToSave: List<NetworkSampleEntity>
-    synchronized(bufferLock) {
-      sigToSave = signalBuffer.toList()
-      netToSave = networkBuffer.toList()
-      signalBuffer.clear()
-      networkBuffer.clear()
+    bufferFlushMutex.withLock {
+      val sigToSave: List<SignalSampleEntity>
+      val netToSave: List<NetworkSampleEntity>
+      synchronized(bufferLock) {
+        sigToSave = signalBuffer.toList()
+        netToSave = networkBuffer.toList()
+      }
+      sessionRepository.insertTelemetrySamplesBatch(sigToSave, netToSave)
+      synchronized(bufferLock) {
+        repeat(minOf(sigToSave.size, signalBuffer.size)) { signalBuffer.removeAt(0) }
+        repeat(minOf(netToSave.size, networkBuffer.size)) { networkBuffer.removeAt(0) }
+      }
     }
-    sessionRepository.insertSignalSamplesBatch(sigToSave)
-    sessionRepository.insertNetworkSamplesBatch(netToSave)
   }
 
   private suspend fun evaluateQualityAlerts(
@@ -412,39 +586,74 @@ class SessionCoordinator(
     if (!settings.qualityAlertsEnabled) return
 
     val now = System.currentTimeMillis()
+    val cooldownNow = SystemClock.elapsedRealtime()
     val recentCellHandover = (now - lastCellChangeTimestampMs) in 0..45_000L
 
-    if (probe.packetLossPercent >= settings.packetLossAlertThresholdPct) {
-      val msg = if (recentCellHandover) {
-        "Packet loss hit ${"%.0f".format(probe.packetLossPercent)}% right after a Cell ID handover."
-      } else {
-        "Packet loss reached ${"%.0f".format(probe.packetLossPercent)}% (${probe.successfulProbes}/${probe.totalProbes} probes)."
-      }
+    val hasHighFailure = probe.probeFailurePercent >= settings.probeFailureAlertThresholdPct
+    if (
+      !net.isConnected &&
+      alertRateLimiter.shouldEmit("network_lost", cooldownNow, NETWORK_ALERT_COOLDOWN_MS)
+    ) {
       emitAlert(
         sessionId = sessionId,
-        type = EventType.QUALITY_ALERT,
-        severity = if (probe.packetLossPercent >= 25.0) AlertSeverity.CRITICAL else AlertSeverity.WARNING,
-        title = "Packet Loss Spike",
-        message = msg,
+        type = EventType.NETWORK_LOST,
+        severity = AlertSeverity.CRITICAL,
+        title = "No Active Network Route",
+        message = "Android reported no active network transport during this monitoring check.",
       )
-    } else if (probe.medianLatencyMs != null && probe.medianLatencyMs >= settings.latencyAlertThresholdMs) {
+    } else if (
+      net.isConnected &&
+      !net.internetValidated &&
+      alertRateLimiter.shouldEmit("internet_unvalidated", cooldownNow, NETWORK_ALERT_COOLDOWN_MS)
+    ) {
+      emitAlert(
+        sessionId = sessionId,
+        type = EventType.INTERNET_UNVALIDATED,
+        severity = AlertSeverity.CRITICAL,
+        title = "Internet Route Not Validated",
+        message = "Android reports an active ${net.transportType} transport without validated internet access.",
+      )
+    } else if (net.isConnected && net.internetValidated && hasHighFailure) {
+      if (alertRateLimiter.shouldEmit("probe_failure", cooldownNow, QUALITY_ALERT_COOLDOWN_MS)) {
+        val msg = if (recentCellHandover) {
+          "HTTPS probe failure reached ${"%.0f".format(probe.probeFailurePercent)}% after a Cell ID handover."
+        } else {
+          "HTTPS probe failure reached ${"%.0f".format(probe.probeFailurePercent)}% (${probe.successfulProbes}/${probe.totalProbes} succeeded). This is not ICMP packet loss."
+        }
+        emitAlert(
+          sessionId = sessionId,
+          type = EventType.QUALITY_ALERT,
+          severity = if (probe.probeFailurePercent >= 25.0) AlertSeverity.CRITICAL else AlertSeverity.WARNING,
+          title = "HTTPS Probe Failures",
+          message = msg,
+        )
+      }
+    } else if (
+      net.internetValidated &&
+      probe.medianLatencyMs != null &&
+      probe.medianLatencyMs >= settings.latencyAlertThresholdMs &&
+      alertRateLimiter.shouldEmit("response_latency", cooldownNow, QUALITY_ALERT_COOLDOWN_MS)
+    ) {
       val msg = if (recentCellHandover) {
-        "Latency jumped to ${probe.medianLatencyMs.toInt()} ms after Cell ID change."
+        "HTTPS response time rose to ${probe.medianLatencyMs.toInt()} ms after a Cell ID change."
       } else {
-        "Median latency ${probe.medianLatencyMs.toInt()} ms exceeded ${settings.latencyAlertThresholdMs} ms threshold."
+        "Median HTTPS response ${probe.medianLatencyMs.toInt()} ms exceeded the ${settings.latencyAlertThresholdMs} ms threshold."
       }
       emitAlert(
         sessionId = sessionId,
         type = EventType.QUALITY_ALERT,
         severity = AlertSeverity.WARNING,
-        title = "High Latency Detected",
+        title = "Slow HTTPS Response",
         message = msg,
       )
     }
 
     val temp = net.batteryTempC
-    if (temp != null && temp >= settings.highTempThresholdC && (now - lastHighTempAlertMs) > 120_000L) {
-      lastHighTempAlertMs = now
+    if (
+      temp != null &&
+      temp >= settings.highTempThresholdC &&
+      alertRateLimiter.shouldEmit("high_temperature", cooldownNow, QUALITY_ALERT_COOLDOWN_MS)
+    ) {
       emitAlert(
         sessionId = sessionId,
         type = EventType.HIGH_TEMPERATURE,
@@ -461,7 +670,7 @@ class SessionCoordinator(
       lastCellChangeTimestampMs = now
       scope.launch {
         val settings = settingsRepository.getCurrentSettings()
-        val session = _activeSession.value
+        val session = _activeSession.value?.takeIf { it.status == SessionStatus.ACTIVE.name }
         val detail = "Cell ID changed: ${previousCellId ?: "Unknown"} -> ${newSnapshot.cellId ?: "Unknown"} (PCI ${newSnapshot.pci ?: "--"}, RSRP ${newSnapshot.rsrp ?: "--"} dBm)"
         if (session != null) {
           sessionRepository.insertEvent(
@@ -475,7 +684,10 @@ class SessionCoordinator(
             )
           )
         }
-        if (settings.cellChangeAlertEnabled) {
+        if (
+          settings.cellChangeAlertEnabled &&
+          alertRateLimiter.shouldEmit("cell_change", SystemClock.elapsedRealtime(), NETWORK_ALERT_COOLDOWN_MS)
+        ) {
           val banner = LiveAlertBanner(
             type = EventType.CELL_CHANGED,
             severity = AlertSeverity.WARNING,
@@ -492,17 +704,21 @@ class SessionCoordinator(
 
     networkMonitor.setOnNetworkTransitionListener { previous, current ->
       scope.launch {
-        val session = _activeSession.value ?: return@launch
+        val session = _activeSession.value
+          ?.takeIf { it.status == SessionStatus.ACTIVE.name }
+          ?: return@launch
         val now = System.currentTimeMillis()
         when {
           previous.isConnected && !current.isConnected -> {
-            emitAlert(
-              sessionId = session.id,
-              type = EventType.NETWORK_LOST,
-              severity = AlertSeverity.CRITICAL,
-              title = "Network Transport Lost",
-              message = "Phone lost cellular/network transport (${previous.transportType} -> None).",
-            )
+            if (alertRateLimiter.shouldEmit("network_lost", SystemClock.elapsedRealtime(), NETWORK_ALERT_COOLDOWN_MS)) {
+              emitAlert(
+                sessionId = session.id,
+                type = EventType.NETWORK_LOST,
+                severity = AlertSeverity.CRITICAL,
+                title = "Network Transport Lost",
+                message = "Phone lost cellular/network transport (${previous.transportType} -> None).",
+              )
+            }
           }
           !previous.isConnected && current.isConnected -> {
             sessionRepository.insertEvent(
@@ -517,13 +733,15 @@ class SessionCoordinator(
             )
           }
           current.isConnected && previous.internetValidated && !current.internetValidated -> {
-            emitAlert(
-              sessionId = session.id,
-              type = EventType.INTERNET_UNVALIDATED,
-              severity = AlertSeverity.CRITICAL,
-              title = "Internet Unvalidated",
-              message = "Transport (${current.transportType}) stays connected, but upstream internet validation failed.",
-            )
+            if (alertRateLimiter.shouldEmit("internet_unvalidated", SystemClock.elapsedRealtime(), NETWORK_ALERT_COOLDOWN_MS)) {
+              emitAlert(
+                sessionId = session.id,
+                type = EventType.INTERNET_UNVALIDATED,
+                severity = AlertSeverity.CRITICAL,
+                title = "Internet Unvalidated",
+                message = "Transport (${current.transportType}) stays connected, but upstream internet validation failed.",
+              )
+            }
           }
         }
       }
@@ -531,7 +749,9 @@ class SessionCoordinator(
 
     hotspotMonitor.setOnStateChangedListener { prev, curr ->
       scope.launch {
-        val session = _activeSession.value ?: return@launch
+        val session = _activeSession.value
+          ?.takeIf { it.status == SessionStatus.ACTIVE.name }
+          ?: return@launch
         sessionRepository.insertEvent(
           SessionEventEntity(
             sessionId = session.id,
@@ -575,6 +795,9 @@ class SessionCoordinator(
     notificationManager.postQualityAlert(title, message, severity)
   }
 
+  private fun profileTitle(storedProfile: String): String =
+    runCatching { MonitoringProfile.valueOf(storedProfile).title }.getOrDefault(storedProfile)
+
   private fun startForegroundServiceSafe(action: String) {
     runCatching {
       val intent = Intent(context, MonitoringForegroundService::class.java).apply {
@@ -590,10 +813,7 @@ class SessionCoordinator(
 
   private fun stopForegroundServiceSafe() {
     runCatching {
-      val intent = Intent(context, MonitoringForegroundService::class.java).apply {
-        action = MonitoringForegroundService.ACTION_STOP
-      }
-      context.startService(intent)
+      context.stopService(Intent(context, MonitoringForegroundService::class.java))
     }
   }
 }

@@ -21,7 +21,8 @@ class NetworkMonitor(private val context: Context) {
   private val _snapshot = MutableStateFlow(NetworkSnapshot())
   val snapshot: StateFlow<NetworkSnapshot> = _snapshot.asStateFlow()
 
-  private var isRegistered = false
+  private var networkCallbackRegistered = false
+  private var batteryReceiverRegistered = false
   private var onNetworkTransition: ((previous: NetworkSnapshot, current: NetworkSnapshot) -> Unit)? = null
 
   fun setOnNetworkTransitionListener(
@@ -51,27 +52,30 @@ class NetworkMonitor(private val context: Context) {
   }
 
   fun start() {
-    if (isRegistered) {
-      updateFromActiveNetwork()
-      return
-    }
     readBatterySticky()
     updateFromActiveNetwork()
 
-    runCatching {
-      connectivityManager?.registerDefaultNetworkCallback(networkCallback)
+    if (!networkCallbackRegistered && connectivityManager != null) {
+      networkCallbackRegistered = runCatching {
+        connectivityManager.registerDefaultNetworkCallback(networkCallback)
+      }.isSuccess
     }
-    runCatching {
-      context.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+    if (!batteryReceiverRegistered) {
+      batteryReceiverRegistered = runCatching {
+        context.registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+      }.isSuccess
     }
-    isRegistered = true
   }
 
   fun stop() {
-    if (!isRegistered) return
-    runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
-    runCatching { context.unregisterReceiver(batteryReceiver) }
-    isRegistered = false
+    if (networkCallbackRegistered) {
+      runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+      networkCallbackRegistered = false
+    }
+    if (batteryReceiverRegistered) {
+      runCatching { context.unregisterReceiver(batteryReceiver) }
+      batteryReceiverRegistered = false
+    }
   }
 
   fun refreshNow() {

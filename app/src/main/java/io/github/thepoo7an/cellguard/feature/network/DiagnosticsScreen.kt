@@ -331,25 +331,25 @@ private fun StabilityProbeSection(
         horizontalArrangement = Arrangement.spacedBy(10.dp),
       ) {
         MetricKeyValue(
-          label = "Median RTT",
+          label = "HTTPS Median",
           value = result.medianLatencyMs?.let { "${it.toInt()} ms" } ?: "Failed",
           valueColor = SignalEmerald,
           modifier = Modifier.weight(1f),
         )
         MetricKeyValue(
-          label = "P95 RTT",
+          label = "HTTPS P95",
           value = result.p95LatencyMs?.let { "${it.toInt()} ms" } ?: "--",
           modifier = Modifier.weight(1f),
         )
         MetricKeyValue(
-          label = "Jitter",
+          label = "Variation",
           value = result.jitterMs?.let { "${"%.1f".format(it)} ms" } ?: "--",
           modifier = Modifier.weight(1f),
         )
         MetricKeyValue(
-          label = "Loss",
-          value = "${"%.0f".format(result.packetLossPercent)}%",
-          valueColor = if (result.packetLossPercent == 0.0) SignalEmerald else FaultCrimson,
+          label = "Failures",
+          value = "${"%.0f".format(result.probeFailurePercent)}%",
+          valueColor = if (result.probeFailurePercent == 0.0) SignalEmerald else FaultCrimson,
           modifier = Modifier.weight(0.8f),
         )
       }
@@ -381,7 +381,7 @@ private fun StabilityProbeSection(
 
 @Composable
 private fun ProbeBarChart(attempts: List<ProbeAttempt>) {
-  val maxMs = (attempts.mapNotNull { it.latencyMs }.maxOrNull() ?: 100.0).coerceAtLeast(50.0)
+  val maxMs = (attempts.mapNotNull { it.responseTimeMs }.maxOrNull() ?: 100.0).coerceAtLeast(50.0)
   Canvas(
     modifier = Modifier
       .fillMaxWidth()
@@ -396,7 +396,7 @@ private fun ProbeBarChart(attempts: List<ProbeAttempt>) {
 
     attempts.forEachIndexed { idx, attempt ->
       val left = idx * (barWidth + gap)
-      if (!attempt.success || attempt.latencyMs == null) {
+      if (!attempt.success || attempt.responseTimeMs == null) {
         drawRoundRect(
           color = FaultCrimson,
           topLeft = Offset(left, size.height * 0.25f),
@@ -404,11 +404,11 @@ private fun ProbeBarChart(attempts: List<ProbeAttempt>) {
           cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
         )
       } else {
-        val frac = (attempt.latencyMs / maxMs).toFloat().coerceIn(0.12f, 1f)
+        val frac = (attempt.responseTimeMs / maxMs).toFloat().coerceIn(0.12f, 1f)
         val barH = size.height * frac
         val color = when {
-          attempt.latencyMs < 110.0 -> SignalEmerald
-          attempt.latencyMs < 200.0 -> TacticalAmber
+          attempt.responseTimeMs < 110.0 -> SignalEmerald
+          attempt.responseTimeMs < 200.0 -> TacticalAmber
           else -> FaultCrimson
         }
         drawRoundRect(

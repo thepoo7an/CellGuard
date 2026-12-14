@@ -56,11 +56,11 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
 
   fun saveEndpoints(probeUrl: String, downloadUrl: String) {
     if (!container.settingsRepository.isValidHttpsUrl(probeUrl)) {
-      _feedback.value = "Probe URL must start with https:// or http://"
+      _feedback.value = "Probe URL must be a valid https:// address"
       return
     }
     if (!container.settingsRepository.isValidHttpsUrl(downloadUrl)) {
-      _feedback.value = "Download URL must start with https:// or http://"
+      _feedback.value = "Download URL must be a valid https:// address"
       return
     }
     viewModelScope.launch {
@@ -83,12 +83,12 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     }
   }
 
-  fun updateAlertThresholds(latencyMs: Int, lossPct: Int, tempC: Double) {
+  fun updateAlertThresholds(latencyMs: Int, failurePct: Int, tempC: Double) {
     viewModelScope.launch {
       container.settingsRepository.updateSettings {
         it.copy(
           latencyAlertThresholdMs = latencyMs,
-          packetLossAlertThresholdPct = lossPct,
+          probeFailureAlertThresholdPct = failurePct,
           highTempThresholdC = tempC,
         )
       }

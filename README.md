@@ -1,6 +1,14 @@
 # CellGuard
 
-CellGuard is a rootless, offline-first Android utility for monitoring cellular radio telemetry, internet validation, hotspot stability, HTTPS latency/jitter/packet-loss probes, download throughput, and automated root-cause diagnostics.
+CellGuard is a rootless, offline-first Android utility for monitoring cellular radio telemetry, Android internet validation, hotspot stability, sequential HTTPS response probes, download throughput, and conservative root-cause diagnostics.
+
+## Measurement and capability boundaries
+
+- A stability check is an application-layer HTTPS request. CellGuard reports response time, adjacent-response variation, and the percentage of those probes that fail; it does **not** claim ICMP round-trip time or transport packet loss.
+- Probes follow Android's active default route. If Wi-Fi is the default, the result is not a cellular-only measurement.
+- CellGuard can help compare placement, LTE/5G mode, endpoint, temperature, congestion, and time-of-day conditions. It can open relevant Android settings, but cannot select a tower, lock bands, increase RF power, bypass carrier tethering policy, or replace firmware/baseband modem functions.
+- Session conclusions require at least three network samples. Short or empty sessions are marked as insufficient data rather than healthy, and report duration excludes explicit paused intervals.
+- Custom probe and download endpoints must use HTTPS. Telemetry stays local, is excluded from backup/device transfer, and is pruned according to the configured retention period.
 
 ## Android package
 

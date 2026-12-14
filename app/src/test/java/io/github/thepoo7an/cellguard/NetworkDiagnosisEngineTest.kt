@@ -15,6 +15,72 @@ class NetworkDiagnosisEngineTest {
   private val engine = NetworkDiagnosisEngine()
 
   @Test
+  fun emptySessionIsReportedAsInsufficientInsteadOfPerfectAvailability() {
+    val start = 1_700_000_000_000L
+    val session = SessionEntity(
+      id = "s-empty",
+      startedAt = start,
+      endedAt = start + 10_000L,
+      profile = "NORMAL",
+    )
+
+    val report = engine.buildSessionReport(session, emptyList(), emptyList(), emptyList())
+
+    assertEquals(false, report.hasSufficientData)
+    assertEquals(0.0, report.validatedCheckRatioPct, 0.0)
+    assertEquals(0.0, report.usableNetworkSampleRatioPct, 0.0)
+    assertEquals(1, report.findings.size)
+    assertEquals(DiagnosisCategory.INSUFFICIENT_DATA, report.findings.single().category)
+  }
+
+  @Test
+  fun twoSamplesRemainInsufficientForRootCauseClaims() {
+    val start = 1_700_000_000_000L
+    val session = SessionEntity(
+      id = "s-short",
+      startedAt = start,
+      endedAt = start + 20_000L,
+      profile = "NORMAL",
+    )
+    val networks = listOf(
+      NetworkSampleEntity(sessionId = session.id, timestamp = start + 5_000L, internetValidated = true, transportType = "Cellular"),
+      NetworkSampleEntity(sessionId = session.id, timestamp = start + 10_000L, internetValidated = true, transportType = "Cellular"),
+    )
+
+    val report = engine.buildSessionReport(session, emptyList(), networks, emptyList())
+
+    assertEquals(false, report.hasSufficientData)
+    assertEquals(DiagnosisCategory.INSUFFICIENT_DATA, report.findings.single().category)
+  }
+
+  @Test
+  fun wifiProbeResultsAreNotMisattributedToCellularSignal() {
+    val start = 1_700_000_000_000L
+    val session = SessionEntity(
+      id = "s-wifi-route",
+      startedAt = start,
+      endedAt = start + 60_000L,
+      profile = "DIAGNOSTIC",
+    )
+    val signals = listOf(
+      SignalSampleEntity(sessionId = session.id, timestamp = start + 5_000L, rsrp = -118),
+      SignalSampleEntity(sessionId = session.id, timestamp = start + 15_000L, rsrp = -117),
+      SignalSampleEntity(sessionId = session.id, timestamp = start + 25_000L, rsrp = -119),
+    )
+    val networks = listOf(
+      NetworkSampleEntity(sessionId = session.id, timestamp = start + 5_000L, internetValidated = true, transportType = "Wi-Fi", latencyMs = 220.0),
+      NetworkSampleEntity(sessionId = session.id, timestamp = start + 15_000L, internetValidated = true, transportType = "Wi-Fi", latencyMs = 240.0),
+      NetworkSampleEntity(sessionId = session.id, timestamp = start + 25_000L, internetValidated = true, transportType = "Wi-Fi", latencyMs = 260.0),
+    )
+
+    val report = engine.buildSessionReport(session, signals, networks, emptyList())
+
+    assertTrue(report.findings.any { it.category == DiagnosisCategory.ROUTE_NOT_CELLULAR })
+    assertTrue(report.findings.none { it.category == DiagnosisCategory.RADIO_COVERAGE_WEAK })
+    assertTrue(report.findings.none { it.category == DiagnosisCategory.CONGESTION_OR_ROUTING })
+  }
+
+  @Test
   fun strongStableSignalWithHighLatency_identifiesCongestion() {
     val start = 1_700_000_000_000L
     val session = SessionEntity(
@@ -32,15 +98,15 @@ class NetworkDiagnosisEngineTest {
       SignalSampleEntity(sessionId = session.id, timestamp = start + 50_000L, rsrp = -87, cellId = 101L),
     )
     val networks = listOf(
-      NetworkSampleEntity(sessionId = session.id, timestamp = start + 10_000L, internetValidated = true, transportType = "Cellular", latencyMs = 210.0, jitterMs = 22.0, packetLossPercent = 2.0),
-      NetworkSampleEntity(sessionId = session.id, timestamp = start + 30_000L, internetValidated = true, transportType = "Cellular", latencyMs = 260.0, jitterMs = 25.0, packetLossPercent = 4.0),
-      NetworkSampleEntity(sessionId = session.id, timestamp = start + 50_000L, internetValidated = true, transportType = "Cellular", latencyMs = 310.0, jitterMs = 28.0, packetLossPercent = 5.0),
+      NetworkSampleEntity(sessionId = session.id, timestamp = start + 10_000L, internetValidated = true, transportType = "Cellular", latencyMs = 210.0, jitterMs = 22.0, probeFailurePercent = 2.0),
+      NetworkSampleEntity(sessionId = session.id, timestamp = start + 30_000L, internetValidated = true, transportType = "Cellular", latencyMs = 260.0, jitterMs = 25.0, probeFailurePercent = 4.0),
+      NetworkSampleEntity(sessionId = session.id, timestamp = start + 50_000L, internetValidated = true, transportType = "Cellular", latencyMs = 310.0, jitterMs = 28.0, probeFailurePercent = 5.0),
     )
 
     val report = engine.buildSessionReport(session, signals, networks, emptyList())
     assertTrue(report.findings.any { it.category == DiagnosisCategory.CONGESTION_OR_ROUTING })
-    assertEquals(2, report.batteryDrainPct)
-    assertEquals(100.0, report.availabilityPct, 0.1)
+    assertEquals(-2, report.batteryLevelDeltaPct)
+    assertEquals(100.0, report.validatedCheckRatioPct, 0.1)
   }
 
   @Test
@@ -53,9 +119,9 @@ class NetworkDiagnosisEngineTest {
       profile = "DIAGNOSTIC",
     )
     val networks = listOf(
-      NetworkSampleEntity(sessionId = session.id, timestamp = start + 10_000L, internetValidated = true, transportType = "Cellular", latencyMs = 60.0, packetLossPercent = 0.0),
-      NetworkSampleEntity(sessionId = session.id, timestamp = start + 70_000L, internetValidated = true, transportType = "Cellular", latencyMs = 240.0, packetLossPercent = 15.0, deviceTempC = 43.5),
-      NetworkSampleEntity(sessionId = session.id, timestamp = start + 130_000L, internetValidated = false, transportType = "Cellular", latencyMs = null, packetLossPercent = 100.0),
+      NetworkSampleEntity(sessionId = session.id, timestamp = start + 10_000L, internetValidated = true, transportType = "Cellular", latencyMs = 60.0, probeFailurePercent = 0.0),
+      NetworkSampleEntity(sessionId = session.id, timestamp = start + 70_000L, internetValidated = true, transportType = "Cellular", latencyMs = 240.0, probeFailurePercent = 15.0, deviceTempC = 43.5),
+      NetworkSampleEntity(sessionId = session.id, timestamp = start + 130_000L, internetValidated = false, transportType = "Cellular", latencyMs = null, probeFailurePercent = 100.0),
     )
     val events = listOf(
       SessionEventEntity(
@@ -73,6 +139,6 @@ class NetworkDiagnosisEngineTest {
     assertTrue(report.findings.any { it.category == DiagnosisCategory.CELL_HANDOVER_DROP })
     assertTrue(report.findings.any { it.category == DiagnosisCategory.THERMAL_THROTTLING })
     assertTrue(report.findings.any { it.category == DiagnosisCategory.PHONE_INTERNET_LOSS })
-    assertTrue(report.successfulDownloadTimeRatioPct < 50.0)
+    assertTrue(report.usableNetworkSampleRatioPct < 50.0)
   }
 }

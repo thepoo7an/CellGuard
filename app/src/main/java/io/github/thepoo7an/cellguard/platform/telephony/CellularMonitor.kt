@@ -3,8 +3,10 @@ package io.github.thepoo7an.cellguard.platform.telephony
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import android.telephony.CellIdentityGsm
 import android.telephony.CellIdentityLte
 import android.telephony.CellIdentityNr
@@ -20,7 +22,9 @@ import android.telephony.CellSignalStrengthNr
 import android.telephony.CellSignalStrengthWcdma
 import android.telephony.PhoneStateListener
 import android.telephony.SignalStrength
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyCallback
+import android.telephony.TelephonyDisplayInfo
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import io.github.thepoo7an.cellguard.domain.model.CellChangeRecord
@@ -45,6 +49,8 @@ class CellularMonitor(private val context: Context) {
   val cellChangeHistory: StateFlow<List<CellChangeRecord>> = _cellChangeHistory.asStateFlow()
 
   private var isRegistered = false
+  private var registeredWithLocationPermission = false
+  private var lastDisplayInfo: TelephonyDisplayInfo? = null
   private var lastCellInfoRequestMs = 0L
   private var lastKnownCellId: Long? = null
   private var telephonyCallback: Any? = null
@@ -67,7 +73,26 @@ class CellularMonitor(private val context: Context) {
     ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) ==
       PackageManager.PERMISSION_GRANTED
 
+  fun createMobileNetworkSettingsIntent(): Intent {
+    val mobileNetwork = Intent(Settings.ACTION_NETWORK_OPERATOR_SETTINGS).apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    return if (mobileNetwork.resolveActivity(context.packageManager) != null) {
+      mobileNetwork
+    } else {
+      Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+      }
+    }
+  }
+
   fun start() {
+    val locationPermission = hasLocationPermission()
+    if (isRegistered && registeredWithLocationPermission != locationPermission) {
+      // Older Android versions select callback flags at registration time; re-register after the
+      // user grants or revokes Fine Location.
+      stop()
+    }
     if (isRegistered) {
       refreshCellInfo(force = false)
       return
@@ -81,8 +106,8 @@ class CellularMonitor(private val context: Context) {
       return
     }
 
-    registerPlatformCallbacks(tm)
-    isRegistered = true
+    isRegistered = registerPlatformCallbacks(tm)
+    registeredWithLocationPermission = locationPermission
     refreshCellInfo(force = true)
   }
 
@@ -97,6 +122,8 @@ class CellularMonitor(private val context: Context) {
         legacyListener?.let { tm.listen(it, PhoneStateListener.LISTEN_NONE) }
       }
     }
+    telephonyCallback = null
+    legacyListener = null
     isRegistered = false
   }
 
@@ -153,12 +180,13 @@ class CellularMonitor(private val context: Context) {
   }
 
   @SuppressLint("MissingPermission")
-  private fun registerPlatformCallbacks(tm: TelephonyManager) {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+  private fun registerPlatformCallbacks(tm: TelephonyManager): Boolean {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
       val cb = object :
         TelephonyCallback(),
         TelephonyCallback.CellInfoListener,
-        TelephonyCallback.SignalStrengthsListener {
+        TelephonyCallback.SignalStrengthsListener,
+        TelephonyCallback.DisplayInfoListener {
         override fun onCellInfoChanged(cellInfo: MutableList<CellInfo>) {
           val op = runCatching { tm.networkOperatorName?.takeIf { it.isNotBlank() } }.getOrNull()
           processCellInfoList(cellInfo, op, resolveDataNetworkType(tm), isLiveUpdate = true)
@@ -167,9 +195,19 @@ class CellularMonitor(private val context: Context) {
         override fun onSignalStrengthsChanged(signalStrength: SignalStrength) {
           applySignalStrengthFallback(signalStrength)
         }
+
+        override fun onDisplayInfoChanged(telephonyDisplayInfo: TelephonyDisplayInfo) {
+          lastDisplayInfo = telephonyDisplayInfo
+          _snapshot.update { previous ->
+            previous.copy(
+              timestamp = System.currentTimeMillis(),
+              networkType = resolveDataNetworkType(tm),
+            )
+          }
+        }
       }
       telephonyCallback = cb
-      runCatching { tm.registerTelephonyCallback(callbackExecutor, cb) }
+      runCatching { tm.registerTelephonyCallback(callbackExecutor, cb) }.isSuccess
     } else {
       @Suppress("DEPRECATION")
       val listener = object : PhoneStateListener() {
@@ -196,7 +234,7 @@ class CellularMonitor(private val context: Context) {
       runCatching {
         @Suppress("DEPRECATION")
         tm.listen(listener, flags)
-      }
+      }.isSuccess
     }
   }
 
@@ -316,7 +354,7 @@ class CellularMonitor(private val context: Context) {
           timestamp = now,
           operatorName = operatorName ?: id?.operatorAlphaLong?.toString(),
           networkType = "5G NR",
-          simSlot = 0,
+          simSlot = resolveSimSlot(),
           cellId = nci,
           pci = pci,
           band = band,
@@ -349,8 +387,8 @@ class CellularMonitor(private val context: Context) {
         CellularSnapshot(
           timestamp = now,
           operatorName = operatorName ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) id.operatorAlphaLong?.toString() else null,
-          networkType = "LTE (4G)",
-          simSlot = 0,
+          networkType = fallbackNetworkType.takeIf { it.startsWith("5G") } ?: "LTE (4G)",
+          simSlot = resolveSimSlot(),
           cellId = ci,
           pci = pci,
           band = band,
@@ -373,7 +411,7 @@ class CellularMonitor(private val context: Context) {
           timestamp = now,
           operatorName = operatorName,
           networkType = "WCDMA (3G)",
-          simSlot = 0,
+          simSlot = resolveSimSlot(),
           cellId = cid,
           pci = psc,
           band = null,
@@ -395,7 +433,7 @@ class CellularMonitor(private val context: Context) {
           timestamp = now,
           operatorName = operatorName,
           networkType = "GSM (2G)",
-          simSlot = 0,
+          simSlot = resolveSimSlot(),
           cellId = cid,
           pci = null,
           band = null,
@@ -452,6 +490,12 @@ class CellularMonitor(private val context: Context) {
 
   @SuppressLint("MissingPermission")
   private fun resolveDataNetworkType(tm: TelephonyManager): String {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+      when (lastDisplayInfo?.overrideNetworkType) {
+        TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_NSA -> return "5G NSA"
+        TelephonyDisplayInfo.OVERRIDE_NETWORK_TYPE_NR_ADVANCED -> return "5G+"
+      }
+    }
     if (!hasPhoneStatePermission()) return "Cellular"
     val type = runCatching {
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) tm.dataNetworkType else @Suppress("DEPRECATION") tm.networkType
@@ -468,6 +512,15 @@ class CellularMonitor(private val context: Context) {
       TelephonyManager.NETWORK_TYPE_GPRS -> "2G EDGE"
       else -> "Cellular"
     }
+  }
+
+  @SuppressLint("MissingPermission")
+  private fun resolveSimSlot(): Int? {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || !hasPhoneStatePermission()) return null
+    return runCatching {
+      SubscriptionManager.getSlotIndex(requireNotNull(telephonyManager).subscriptionId)
+        .takeIf { it >= 0 }
+    }.getOrNull()
   }
 
   private fun Int.validDbm(): Int? =

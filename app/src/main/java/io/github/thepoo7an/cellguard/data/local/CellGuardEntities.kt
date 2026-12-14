@@ -1,5 +1,6 @@
 package io.github.thepoo7an.cellguard.data.local
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -69,7 +70,8 @@ data class NetworkSampleEntity(
   val transportType: String,
   val latencyMs: Double? = null,
   val jitterMs: Double? = null,
-  val packetLossPercent: Double? = null,
+  // Keep the original database column name so existing pre-release installs remain readable.
+  @ColumnInfo(name = "packetLossPercent") val probeFailurePercent: Double? = null,
   val downloadMbps: Double? = null,
   val probeTarget: String? = null,
   val deviceTempC: Double? = null,
@@ -108,7 +110,9 @@ data class SettingsEntity(
   val downloadUrl: String = "https://speed.cloudflare.com/__down?bytes=",
   val defaultDownloadSizeMb: Int = 25,
   val latencyAlertThresholdMs: Int = 180,
-  val packetLossAlertThresholdPct: Int = 5,
+  // Keep the original database column name so this semantic label change needs no migration.
+  @ColumnInfo(name = "packetLossAlertThresholdPct")
+  val probeFailureAlertThresholdPct: Int = 5,
   val highTempThresholdC: Double = 42.0,
   val cellChangeAlertEnabled: Boolean = true,
   val qualityAlertsEnabled: Boolean = true,

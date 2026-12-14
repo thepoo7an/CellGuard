@@ -193,7 +193,7 @@ private fun SessionRowCard(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
       ) {
         MetricKeyValue(
-          label = "Duration",
+          label = "Wall Span",
           value = formatDurationSeconds(durationSec),
           modifier = Modifier.weight(1f),
         )
@@ -203,7 +203,7 @@ private fun SessionRowCard(
           modifier = Modifier.weight(1f),
         )
         MetricKeyValue(
-          label = "Monitor Data",
+          label = "Est. Test Data",
           value = "${"%.1f".format(session.monitoringDataBytes / 1024.0)} KB",
           modifier = Modifier.weight(1f),
         )

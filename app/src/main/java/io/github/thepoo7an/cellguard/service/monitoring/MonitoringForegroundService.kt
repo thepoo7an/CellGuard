@@ -7,8 +7,15 @@ import android.os.Build
 import android.os.IBinder
 import io.github.thepoo7an.cellguard.CellGuardApplication
 import io.github.thepoo7an.cellguard.core.notifications.CellGuardNotificationManager
+import io.github.thepoo7an.cellguard.domain.model.MonitoringProfile
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 class MonitoringForegroundService : Service() {
+  private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   companion object {
     const val ACTION_START = "io.github.thepoo7an.cellguard.action.START"
     const val ACTION_PAUSE = "io.github.thepoo7an.cellguard.action.PAUSE"
@@ -32,14 +39,25 @@ class MonitoringForegroundService : Service() {
         coordinator.resumeSession()
       }
       ACTION_STOP -> {
-        coordinator.stopSession("Stopped from monitoring controls")
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        serviceScope.launch {
+          try {
+            coordinator.stopSessionAndAwait(
+              reason = "Stopped from monitoring controls",
+              stopServiceWhenDone = false,
+            )
+          } finally {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+          }
+        }
         return START_NOT_STICKY
       }
       else -> {
+        coordinator.onForegroundServiceStarted()
         val active = coordinator.activeSession.value
-        val profileLabel = active?.profile ?: coordinator.selectedProfile.value.title
+        val profileLabel = active?.profile
+          ?.let { runCatching { MonitoringProfile.valueOf(it).title }.getOrNull() }
+          ?: coordinator.selectedProfile.value.title
         val notification = notifManager.buildMonitoringNotification(
           profileLabel = profileLabel,
           statusLine = "Monitoring cellular & internet stability…",
@@ -62,6 +80,12 @@ class MonitoringForegroundService : Service() {
       }
     }
     return START_STICKY
+  }
+
+  override fun onDestroy() {
+    stopForeground(STOP_FOREGROUND_REMOVE)
+    serviceScope.cancel()
+    super.onDestroy()
   }
 
   override fun onTimeout(startId: Int, fgsType: Int) {

@@ -127,6 +127,7 @@ fun CellGuardApp(container: AppContainer) {
     contract = ActivityResultContracts.RequestMultiplePermissions(),
   ) {
     permissionTick++
+    dashboardVm.onResumeTelemetry()
     dashboardVm.refreshHotspotAndNetwork()
   }
 
@@ -148,9 +149,13 @@ fun CellGuardApp(container: AppContainer) {
 
   DisposableEffect(lifecycleOwner) {
     val observer = LifecycleEventObserver { _, event ->
-      if (event == Lifecycle.Event.ON_RESUME) {
-        permissionTick++
-        dashboardVm.onResumeTelemetry()
+      when (event) {
+        Lifecycle.Event.ON_RESUME -> {
+          permissionTick++
+          dashboardVm.onResumeTelemetry()
+        }
+        Lifecycle.Event.ON_STOP -> dashboardVm.onAppBackgrounded()
+        else -> Unit
       }
     }
     lifecycleOwner.lifecycle.addObserver(observer)

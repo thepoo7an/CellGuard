@@ -16,19 +16,19 @@ enum class MonitoringProfile(
 ) {
   NORMAL(
     title = "Normal",
-    subtitle = "Low battery • 30s network checks • event-driven cell logging",
+    subtitle = "3 HTTPS probes • 30s pause between batches • cell events",
     defaultIntervalSec = 30,
     probeCount = 3,
   ),
   DOWNLOAD(
     title = "Download",
-    subtitle = "Recommended • 15s checks • outage & cell-change alerts",
+    subtitle = "5 HTTPS probes • 15s pause between batches • alerts",
     defaultIntervalSec = 15,
     probeCount = 5,
   ),
   DIAGNOSTIC(
     title = "Diagnostic",
-    subtitle = "High precision • 5s checks • deep latency & jitter probes",
+    subtitle = "8 HTTPS probes • 5s pause between batches • phase timing",
     defaultIntervalSec = 5,
     probeCount = 8,
   ),
@@ -50,7 +50,9 @@ enum class EventType(val label: String) {
   HIGH_TEMPERATURE("High Temperature"),
   QUALITY_ALERT("Quality Alert"),
   SESSION_PAUSED("Session Paused"),
+  SESSION_RESUMED("Session Resumed"),
   SESSION_STOPPED("Session Stopped"),
+  SESSION_INTERRUPTED("Session Interrupted"),
 }
 
 enum class AlertSeverity {
@@ -183,7 +185,7 @@ data class AppSettings(
   val downloadUrl: String = DefaultEndpoints.DEFAULT_DOWNLOAD_URL,
   val defaultDownloadSizeMb: Int = 25,
   val latencyAlertThresholdMs: Int = 180,
-  val packetLossAlertThresholdPct: Int = 5,
+  val probeFailureAlertThresholdPct: Int = 5,
   val highTempThresholdC: Double = 42.0,
   val cellChangeAlertEnabled: Boolean = true,
   val qualityAlertsEnabled: Boolean = true,
@@ -199,8 +201,13 @@ data class AppSettings(
 data class ProbeAttempt(
   val index: Int,
   val success: Boolean,
-  val latencyMs: Double?,
+  /** Time from starting the HTTPS call until response headers arrive. Not an ICMP round trip. */
+  val responseTimeMs: Double?,
   val httpCode: Int?,
+  val dnsMs: Double? = null,
+  val connectMs: Double? = null,
+  val tlsMs: Double? = null,
+  val bytesRead: Long = 0L,
   val error: String? = null,
 )
 
@@ -214,7 +221,7 @@ data class StabilityProbeResult(
   val medianLatencyMs: Double?,
   val p95LatencyMs: Double?,
   val jitterMs: Double?,
-  val packetLossPercent: Double,
+  val probeFailurePercent: Double,
   val bytesTransferred: Long,
   val attempts: List<ProbeAttempt>,
 )
@@ -243,6 +250,8 @@ data class DownloadTestProgress(
 )
 
 enum class DiagnosisCategory(val title: String) {
+  INSUFFICIENT_DATA("Insufficient Data"),
+  ROUTE_NOT_CELLULAR("Probe Route Is Not Cellular-Only"),
   RADIO_COVERAGE_WEAK("Weak Radio Coverage"),
   CONGESTION_OR_ROUTING("Network Congestion / Routing"),
   CELL_HANDOVER_DROP("Cell Handover Degradation"),
@@ -279,15 +288,30 @@ data class LiveAlertBanner(
   val timestamp: Long = System.currentTimeMillis(),
 )
 
+enum class AdvicePriority {
+  GOOD,
+  ACTION,
+  URGENT,
+  LIMITATION,
+}
+
+data class OptimizationAdvice(
+  val priority: AdvicePriority,
+  val title: String,
+  val action: String,
+  val rationale: String,
+)
+
 data class SessionReportSummary(
   val sessionId: String,
   val durationMs: Long,
-  val successfulDownloadTimeRatioPct: Double,
-  val availabilityPct: Double,
+  val hasSufficientData: Boolean,
+  val usableNetworkSampleRatioPct: Double,
+  val validatedCheckRatioPct: Double,
   val medianLatencyMs: Double?,
   val p95LatencyMs: Double?,
   val avgJitterMs: Double?,
-  val avgPacketLossPct: Double?,
+  val avgProbeFailurePct: Double?,
   val avgRsrpDbm: Int?,
   val minRsrpDbm: Int?,
   val maxTempC: Double?,
@@ -296,7 +320,7 @@ data class SessionReportSummary(
   val cellChangeCount: Int,
   val correlatedHandoverDrops: Int,
   val monitoringDataKb: Double,
-  val batteryDrainPct: Int?,
-  val batteryDrainPerHour: Double?,
+  val batteryLevelDeltaPct: Int?,
+  val batteryLevelDeltaPerWallHour: Double?,
   val findings: List<DiagnosisFinding>,
 )

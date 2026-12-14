@@ -10,6 +10,7 @@ import io.github.thepoo7an.cellguard.domain.model.HotspotSnapshot
 import io.github.thepoo7an.cellguard.domain.model.LiveAlertBanner
 import io.github.thepoo7an.cellguard.domain.model.MonitoringProfile
 import io.github.thepoo7an.cellguard.domain.model.NetworkSnapshot
+import io.github.thepoo7an.cellguard.domain.model.OptimizationAdvice
 import io.github.thepoo7an.cellguard.domain.model.StabilityProbeResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,6 +30,7 @@ data class DashboardUiState(
   val lastProbe: StabilityProbeResult? = null,
   val liveAlerts: List<LiveAlertBanner> = emptyList(),
   val liveLatencyHistory: List<Double> = emptyList(),
+  val optimizationAdvice: List<OptimizationAdvice> = emptyList(),
   val isQuickProbing: Boolean = false,
 )
 
@@ -67,6 +69,12 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
       lastProbe = m.probe,
       liveAlerts = m.alerts,
       liveLatencyHistory = m.history,
+      optimizationAdvice = container.connectionAdvisor.buildAdvice(
+        cellular = base.cellular,
+        network = base.network,
+        hotspot = base.hotspot,
+        probe = m.probe,
+      ),
       isQuickProbing = m.probing,
     )
   }.stateIn(
@@ -84,7 +92,11 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
   )
 
   fun onResumeTelemetry() {
-    container.sessionCoordinator.startPassiveTelemetry()
+    container.sessionCoordinator.onAppForegrounded()
+  }
+
+  fun onAppBackgrounded() {
+    container.sessionCoordinator.onAppBackgrounded()
   }
 
   fun selectProfile(profile: MonitoringProfile) {
@@ -136,6 +148,8 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
   }
 
   fun createHotspotSettingsIntent() = container.hotspotMonitor.createHotspotSettingsIntent()
+
+  fun createMobileNetworkSettingsIntent() = container.cellularMonitor.createMobileNetworkSettingsIntent()
 
   companion object {
     fun factory(container: AppContainer): ViewModelProvider.Factory =

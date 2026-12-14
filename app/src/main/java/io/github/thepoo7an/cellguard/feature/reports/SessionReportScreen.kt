@@ -115,7 +115,21 @@ fun SessionReportScreen(
       return@LazyColumn
     }
 
-    // Hero KPI: Successful Download Time Ratio + Core Availability
+    if (!summary.hasSufficientData) {
+      item {
+        TelemetryCard(borderColor = TacticalAmber.copy(alpha = 0.55f)) {
+          Text("INSUFFICIENT NETWORK SAMPLES", style = MaterialTheme.typography.labelMedium, color = TacticalAmber)
+          Spacer(modifier = Modifier.height(6.dp))
+          Text(
+            "At least three network samples are required before CellGuard presents validated-route ratios or root-cause conclusions.",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextSecondary,
+          )
+        }
+      }
+    }
+
+    // Hero KPI: usable network sample ratio and platform-validated availability
     item {
       TelemetryCard(borderColor = TacticalAmber.copy(alpha = 0.55f)) {
         Text(
@@ -130,8 +144,8 @@ fun SessionReportScreen(
           horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
           RatioArcGauge(
-            ratioPct = summary.successfulDownloadTimeRatioPct,
-            label = "USABLE DL",
+            ratioPct = summary.usableNetworkSampleRatioPct.takeIf { summary.hasSufficientData },
+            label = if (summary.hasSufficientData) "USABLE CHECKS" else "NO DATA",
             size = 122.dp,
           )
           Column(
@@ -139,18 +153,18 @@ fun SessionReportScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
           ) {
             MetricKeyValue(
-              label = "Duration",
+              label = "Active Duration",
               value = formatDurationSeconds(summary.durationMs / 1000L),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
               MetricKeyValue(
-                label = "Availability",
-                value = "${"%.1f".format(summary.availabilityPct)}%",
-                valueColor = if (summary.availabilityPct >= 95.0) SignalEmerald else TacticalAmber,
+                label = "Validated Checks",
+                value = if (summary.hasSufficientData) "${"%.1f".format(summary.validatedCheckRatioPct)}%" else "--",
+                valueColor = if (summary.validatedCheckRatioPct >= 95.0) SignalEmerald else TacticalAmber,
                 modifier = Modifier.weight(1f),
               )
               MetricKeyValue(
-                label = "Outages / Hr",
+                label = "Path Events / Hr",
                 value = "${"%.1f".format(summary.outagesPerHour)}",
                 valueColor = if (summary.outageCount == 0) SignalEmerald else FaultCrimson,
                 modifier = Modifier.weight(1f),
@@ -182,17 +196,17 @@ fun SessionReportScreen(
         Spacer(modifier = Modifier.height(12.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           MetricKeyValue(
-            label = "Median RTT",
+            label = "Median HTTPS",
             value = summary.medianLatencyMs?.let { "${it.toInt()} ms" } ?: "--",
             modifier = Modifier.weight(1f),
           )
           MetricKeyValue(
-            label = "P95 RTT",
+            label = "P95 HTTPS",
             value = summary.p95LatencyMs?.let { "${it.toInt()} ms" } ?: "--",
             modifier = Modifier.weight(1f),
           )
           MetricKeyValue(
-            label = "Avg Jitter",
+            label = "Avg Variation",
             value = summary.avgJitterMs?.let { "${"%.1f".format(it)} ms" } ?: "--",
             modifier = Modifier.weight(1f),
           )
@@ -200,9 +214,9 @@ fun SessionReportScreen(
         Spacer(modifier = Modifier.height(10.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
           MetricKeyValue(
-            label = "Packet Loss",
-            value = summary.avgPacketLossPct?.let { "${"%.1f".format(it)}%" } ?: "--",
-            valueColor = if ((summary.avgPacketLossPct ?: 0.0) < 3.0) SignalEmerald else FaultCrimson,
+            label = "Probe Failure",
+            value = summary.avgProbeFailurePct?.let { "${"%.1f".format(it)}%" } ?: "--",
+            valueColor = if ((summary.avgProbeFailurePct ?: 0.0) < 3.0) SignalEmerald else FaultCrimson,
             modifier = Modifier.weight(1f),
           )
           MetricKeyValue(
@@ -271,7 +285,7 @@ fun SessionReportScreen(
           emptyLabel = "Not enough RSRP samples in this session",
         )
         Spacer(modifier = Modifier.height(12.dp))
-        Text("LATENCY RTT (ms)", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
+        Text("HTTPS RESPONSE TIME (ms)", style = MaterialTheme.typography.labelSmall, color = TextSecondary)
         Spacer(modifier = Modifier.height(6.dp))
         TelemetryLineChart(
           values = state.networkSamples.mapNotNull { it.latencyMs },
@@ -293,26 +307,36 @@ fun SessionReportScreen(
             modifier = Modifier.size(18.dp),
           )
           Spacer(modifier = Modifier.width(6.dp))
-          Text("Monitoring Overhead (AC-10)", style = MaterialTheme.typography.titleMedium)
+          Text("Monitoring Overhead", style = MaterialTheme.typography.titleMedium)
         }
         Spacer(modifier = Modifier.height(10.dp))
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
           MetricKeyValue(
-            label = "Probe Traffic",
+            label = "Est. Test Traffic",
             value = "${"%.1f".format(summary.monitoringDataKb)} KB",
             modifier = Modifier.weight(1f),
           )
           MetricKeyValue(
-            label = "Battery Drain",
-            value = summary.batteryDrainPct?.let { "$it%" } ?: "--",
+            label = "Battery Level Δ",
+            value = summary.batteryLevelDeltaPct?.let { delta ->
+              "${if (delta > 0) "+" else ""}$delta%"
+            } ?: "--",
             modifier = Modifier.weight(1f),
           )
           MetricKeyValue(
-            label = "Drain / Hour",
-            value = summary.batteryDrainPerHour?.let { "${"%.1f".format(it)}%/hr" } ?: "--",
+            label = "Δ / Wall Hour",
+            value = summary.batteryLevelDeltaPerWallHour?.let { delta ->
+              "${if (delta > 0) "+" else ""}${"%.1f".format(delta)}%/hr"
+            } ?: "--",
             modifier = Modifier.weight(1f),
           )
         }
+        Spacer(modifier = Modifier.height(8.dp))
+        Text(
+          "Battery delta covers the full wall-clock session and is not an app-only power measurement.",
+          style = MaterialTheme.typography.bodySmall,
+          color = TextMuted,
+        )
       }
     }
 

@@ -10,7 +10,10 @@ import io.github.thepoo7an.cellguard.domain.model.DownloadTestProgress
 import io.github.thepoo7an.cellguard.domain.model.NetworkSnapshot
 import io.github.thepoo7an.cellguard.domain.model.ProbeAttempt
 import io.github.thepoo7an.cellguard.domain.model.StabilityProbeResult
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -18,6 +21,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class DiagnosticTab {
   STABILITY_PROBE,
@@ -99,8 +103,10 @@ class DiagnosticsViewModel(private val container: AppContainer) : ViewModel() {
     if (_localState.value.isProbeRunning) return
     val target = _localState.value.selectedProbeUrl
     val count = _localState.value.probeCount
+    val previousJob = probeJob
 
     probeJob = viewModelScope.launch {
+      previousJob?.cancelAndJoin()
       _localState.update {
         it.copy(isProbeRunning = true, liveAttempts = emptyList())
       }
@@ -143,23 +149,38 @@ class DiagnosticsViewModel(private val container: AppContainer) : ViewModel() {
 
   fun startConfirmedDownloadTest() {
     val state = _localState.value
+    val previousJob = downloadJob
     _localState.update { it.copy(showDownloadConfirmDialog = false) }
-    downloadJob?.cancel()
     downloadJob = viewModelScope.launch {
-      val finalResult = container.probeRunner.runDownloadSimulation(
-        baseUrl = state.selectedDownloadUrl,
-        targetSizeMb = state.selectedDownloadSizeMb,
-        cellularSnapshotProvider = { container.cellularMonitor.snapshot.value },
-        onProgress = { progress ->
-          _localState.update { it.copy(downloadProgress = progress) }
-        },
-      )
-      if (finalResult.downloadedBytes > 0) {
-        container.sessionCoordinator.recordDownloadTestSample(
-          avgMbps = finalResult.avgMbps,
-          bytesTransferred = finalResult.downloadedBytes,
-          targetUrl = finalResult.targetUrl,
+      previousJob?.cancelAndJoin()
+      try {
+        val finalResult = container.probeRunner.runDownloadSimulation(
+          baseUrl = state.selectedDownloadUrl,
+          targetSizeMb = state.selectedDownloadSizeMb,
+          cellularSnapshotProvider = { container.cellularMonitor.snapshot.value },
+          onProgress = { progress ->
+            _localState.update { it.copy(downloadProgress = progress) }
+          },
         )
+        if (finalResult.downloadedBytes > 0) {
+          container.sessionCoordinator.recordDownloadTestSample(
+            avgMbps = finalResult.avgMbps,
+            bytesTransferred = finalResult.downloadedBytes,
+            targetUrl = finalResult.targetUrl,
+          )
+        }
+      } catch (cancelled: CancellationException) {
+        val partial = _localState.value.downloadProgress
+        if (partial.downloadedBytes > 0) {
+          withContext(NonCancellable) {
+            container.sessionCoordinator.recordDownloadTestSample(
+              avgMbps = partial.avgMbps,
+              bytesTransferred = partial.downloadedBytes,
+              targetUrl = partial.targetUrl,
+            )
+          }
+        }
+        throw cancelled
       }
     }
   }

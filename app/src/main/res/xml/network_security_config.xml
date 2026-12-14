@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
-    <!-- Allow HTTPS by default and permit user-configured custom HTTP diagnostic mirrors -->
-    <base-config cleartextTrafficPermitted="true">
+    <!-- Diagnostic endpoints may contain sensitive route metadata; require authenticated TLS. -->
+    <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

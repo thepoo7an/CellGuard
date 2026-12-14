@@ -6,6 +6,7 @@ import io.github.thepoo7an.cellguard.core.notifications.CellGuardNotificationMan
 import io.github.thepoo7an.cellguard.data.local.CellGuardDatabase
 import io.github.thepoo7an.cellguard.data.repository.SessionRepository
 import io.github.thepoo7an.cellguard.data.repository.SettingsRepository
+import io.github.thepoo7an.cellguard.domain.analyzer.ConnectionAdvisor
 import io.github.thepoo7an.cellguard.domain.analyzer.NetworkDiagnosisEngine
 import io.github.thepoo7an.cellguard.platform.connectivity.NetworkMonitor
 import io.github.thepoo7an.cellguard.platform.probes.NetworkProbeRunner
@@ -16,6 +17,7 @@ class AppContainer(application: Application) {
   val database: CellGuardDatabase = CellGuardDatabase.getInstance(application)
   val settingsRepository: SettingsRepository = SettingsRepository(application, database.settingsDao())
   val sessionRepository: SessionRepository = SessionRepository(
+    database = database,
     sessionDao = database.sessionDao(),
     signalSampleDao = database.signalSampleDao(),
     networkSampleDao = database.networkSampleDao(),
@@ -26,6 +28,7 @@ class AppContainer(application: Application) {
   val hotspotMonitor: HotspotMonitor = HotspotMonitor(application)
   val probeRunner: NetworkProbeRunner = NetworkProbeRunner()
   val diagnosisEngine: NetworkDiagnosisEngine = NetworkDiagnosisEngine()
+  val connectionAdvisor: ConnectionAdvisor = ConnectionAdvisor()
   val notificationManager: CellGuardNotificationManager = CellGuardNotificationManager(application)
   val sessionCoordinator: SessionCoordinator = SessionCoordinator(
     context = application,
