@@ -190,7 +190,24 @@ jobs:
           chmod 600 "$RUNNER_TEMP/cellguard-ci.jks"
 
       - name: Run unit tests
-        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+        shell: bash
+        run: |
+          set +e
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/unit-tests.log"
+          test_status=${PIPESTATUS[0]}
+          set -e
+          if [[ "$test_status" -ne 0 ]]; then
+            diagnostic=$(grep -E '(^e: | error: |FAILURE:|What went wrong:|Execution failed|FAILED|\.kt:)' \
+              "$RUNNER_TEMP/unit-tests.log" | tail -n 80 || true)
+            if [[ -z "$diagnostic" ]]; then
+              diagnostic=$(tail -n 80 "$RUNNER_TEMP/unit-tests.log")
+            fi
+            diagnostic=${diagnostic//'%'/'%25'}
+            diagnostic=${diagnostic//$'\r'/'%0D'}
+            diagnostic=${diagnostic//$'\n'/'%0A'}
+            echo "::error title=Unit test build failed::$diagnostic"
+            exit "$test_status"
+          fi
 
       - name: Run release lint
         if: steps.plan.outputs.build_release == 'true'
