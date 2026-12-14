@@ -199,8 +199,8 @@ class SessionCoordinator(
         lastCellChangeTimestampMs = 0L
         alertRateLimiter.reset()
 
-        startForegroundServiceSafe(MonitoringForegroundService.ACTION_START)
         startLoops()
+        startForegroundServiceSafe(MonitoringForegroundService.ACTION_START)
       }
     }
   }
@@ -263,8 +263,8 @@ class SessionCoordinator(
         _activeSession.value = resumed
         lastCellChangeTimestampMs = 0L
         startPassiveTelemetry()
-        startForegroundServiceSafe(MonitoringForegroundService.ACTION_START)
         startLoops()
+        startForegroundServiceSafe(MonitoringForegroundService.ACTION_START)
       }
     }
   }
@@ -426,8 +426,8 @@ class SessionCoordinator(
     ) / 1000L
     if (open.status == SessionStatus.ACTIVE.name) {
       startPassiveTelemetry()
-      startForegroundServiceSafe(MonitoringForegroundService.ACTION_START)
       startLoops()
+      startForegroundServiceSafe(MonitoringForegroundService.ACTION_START)
     }
   }
 
@@ -679,7 +679,7 @@ class SessionCoordinator(
               timestamp = now,
               eventType = EventType.CELL_CHANGED.name,
               severity = AlertSeverity.WARNING.name,
-              title = "Cell Tower Handover",
+              title = "Serving Cell Change",
               details = detail,
             )
           )
@@ -691,12 +691,12 @@ class SessionCoordinator(
           val banner = LiveAlertBanner(
             type = EventType.CELL_CHANGED,
             severity = AlertSeverity.WARNING,
-            title = "Cell Tower Changed",
+            title = "Serving Cell Changed",
             message = detail,
           )
           _liveAlerts.update { (listOf(banner) + it).take(5) }
           if (session != null) {
-            notificationManager.postQualityAlert("Cell Tower Changed", detail, AlertSeverity.WARNING)
+            notificationManager.postQualityAlert("Serving Cell Changed", detail, AlertSeverity.WARNING)
           }
         }
       }
@@ -708,6 +708,22 @@ class SessionCoordinator(
           ?.takeIf { it.status == SessionStatus.ACTIVE.name }
           ?: return@launch
         val now = System.currentTimeMillis()
+        if (
+          previous.isConnected &&
+          current.isConnected &&
+          previous.transportType != current.transportType
+        ) {
+          sessionRepository.insertEvent(
+            SessionEventEntity(
+              sessionId = session.id,
+              timestamp = now,
+              eventType = EventType.NETWORK_ROUTE_CHANGED.name,
+              severity = AlertSeverity.INFO.name,
+              title = "Active Route Changed",
+              details = "Android's default route changed from ${previous.transportType} to ${current.transportType}.",
+            )
+          )
+        }
         when {
           previous.isConnected && !current.isConnected -> {
             if (alertRateLimiter.shouldEmit("network_lost", SystemClock.elapsedRealtime(), NETWORK_ALERT_COOLDOWN_MS)) {

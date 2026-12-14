@@ -42,9 +42,10 @@ enum class SessionStatus(val label: String) {
 }
 
 enum class EventType(val label: String) {
-  CELL_CHANGED("Cell Handover"),
+  CELL_CHANGED("Serving Cell Change"),
   NETWORK_LOST("Network Lost"),
   NETWORK_RESTORED("Network Restored"),
+  NETWORK_ROUTE_CHANGED("Network Route Changed"),
   INTERNET_UNVALIDATED("Internet Unvalidated"),
   HOTSPOT_STATE_CHANGED("Hotspot Changed"),
   HIGH_TEMPERATURE("High Temperature"),

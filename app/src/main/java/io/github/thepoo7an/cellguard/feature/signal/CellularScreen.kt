@@ -82,7 +82,7 @@ fun CellularScreen(
             color = TacticalAmber,
           )
           Text(
-            text = "Serving Tower & Radio Link",
+            text = "Serving Cell & Radio Link",
             style = MaterialTheme.typography.headlineSmall,
           )
         }
@@ -119,7 +119,7 @@ fun CellularScreen(
           Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
               imageVector = Icons.Filled.CellTower,
-              contentDescription = "Serving tower",
+              contentDescription = "Serving cell",
               tint = SignalEmerald,
               modifier = Modifier.size(20.dp),
             )
@@ -254,7 +254,7 @@ fun CellularScreen(
 
         if (state.cellChangeHistory.isEmpty()) {
           Text(
-            text = "No Cell ID handovers observed yet. CellGuard logs every serving tower transition with timestamp and RSRP.",
+            text = "No serving Cell ID changes observed yet. CellGuard logs each detected transition with its timestamp and RSRP.",
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
           )

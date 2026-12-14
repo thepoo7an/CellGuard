@@ -181,7 +181,7 @@ class NetworkDiagnosisEngine {
         severity = AlertSeverity.INFO,
         headline = "Probe Results Include a Non-Cellular Route",
         evidence = "Android's active route included ${alternateRouteTypes.joinToString()} during this session.",
-        recommendation = "Disable upstream Wi-Fi or VPN and repeat the session before correlating HTTPS results with cellular RSRP or tower behavior.",
+        recommendation = "Disable upstream Wi-Fi or VPN and repeat the session before correlating HTTPS results with cellular RSRP or serving-cell behavior.",
       )
     }
 
@@ -213,7 +213,7 @@ class NetworkDiagnosisEngine {
         DiagnosisFinding(
           category = DiagnosisCategory.CONGESTION_OR_ROUTING,
           severity = AlertSeverity.WARNING,
-          headline = "Likely Tower Congestion or Upstream Routing Delay",
+          headline = "Likely Radio-Sector Congestion or Upstream Routing Delay",
           evidence = "Radio signal remained steady (${avgRsrp} dBm), yet median/P95 HTTPS response time reached ${medianLatency?.toInt() ?: "--"}/${p95Latency?.toInt() ?: "--"} ms.",
           recommendation = "Signal strength is not the primary bottleneck. Schedule heavy downloads during off-peak hours or compare an alternate carrier SIM.",
         )
@@ -226,9 +226,9 @@ class NetworkDiagnosisEngine {
         DiagnosisFinding(
           category = DiagnosisCategory.CELL_HANDOVER_DROP,
           severity = AlertSeverity.WARNING,
-          headline = "Cell Handover Correlated with Degradation",
-          evidence = "$correlatedHandoverDrops of $cellChangeCount Cell ID transitions coincided with slow HTTPS responses, probe failures, or speed drops.",
-          recommendation = "The phone is ping-ponging between towers. Place the device in a fixed spot with a dominant line-of-sight sector.",
+          headline = "Serving Cell Changes Correlated with Degradation",
+          evidence = "$correlatedHandoverDrops of $cellChangeCount serving Cell ID transitions coincided with slow HTTPS responses, probe failures, or speed drops.",
+          recommendation = "The phone is switching repeatedly between serving cells. Place the device in a fixed spot with a dominant line-of-sight sector.",
         )
       )
     }

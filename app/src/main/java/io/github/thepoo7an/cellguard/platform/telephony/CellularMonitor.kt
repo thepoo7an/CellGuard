@@ -124,6 +124,7 @@ class CellularMonitor(private val context: Context) {
     }
     telephonyCallback = null
     legacyListener = null
+    lastDisplayInfo = null
     isRegistered = false
   }
 

@@ -8,7 +8,7 @@
     <string name="notification_channel_monitoring_name">Active Session Monitoring</string>
     <string name="notification_channel_monitoring_desc">Shows live signal, HTTPS response time, and session duration while CellGuard records connectivity stability.</string>
     <string name="notification_channel_alerts_name">Connection Quality Alerts</string>
-    <string name="notification_channel_alerts_desc">Alerts when internet validation drops, HTTPS responses slow, cell towers change, or device temperature rises.</string>
+    <string name="notification_channel_alerts_desc">Alerts when internet validation drops, HTTPS responses slow, serving cells change, or device temperature rises.</string>
     <string name="disclaimer_download_scope">This test measures throughput from your phone to the selected test server only. It does not represent PSN, Xbox Live, or Steam CDN speeds.</string>
     <string name="disclaimer_hotspot_scope">Android restricts third-party apps from reading connected hotspot clients on most devices. CellGuard monitors your phone internet path independently and reports hotspot interface availability honestly.</string>
 </resources>

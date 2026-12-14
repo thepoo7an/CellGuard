@@ -287,8 +287,8 @@ fun SettingsScreen(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           Column(modifier = Modifier.weight(1f)) {
-            Text("Cell ID Handover Alerts", style = MaterialTheme.typography.bodyMedium)
-            Text("Alert immediately when serving cell tower changes", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+            Text("Serving Cell Change Alerts", style = MaterialTheme.typography.bodyMedium)
+            Text("Alert when the modem-reported serving Cell ID changes", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
           }
           Switch(
             checked = settings.cellChangeAlertEnabled,

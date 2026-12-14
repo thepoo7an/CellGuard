@@ -124,7 +124,8 @@ class NetworkMonitor(private val context: Context) {
     _snapshot.value = next
 
     if (previous.isConnected != next.isConnected ||
-      previous.internetValidated != next.internetValidated
+      previous.internetValidated != next.internetValidated ||
+      previous.transportType != next.transportType
     ) {
       onNetworkTransition?.invoke(previous, next)
     }
