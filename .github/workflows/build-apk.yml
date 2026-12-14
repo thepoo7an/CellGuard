@@ -1,20 +1,18 @@
-name: Build & Release CellGuard APK
+name: Android CI & Release
 
 on:
   push:
     branches:
       - main
-      - master
     tags:
       - "v*"
   pull_request:
     branches:
       - main
-      - master
   workflow_dispatch:
     inputs:
       build_variant:
-        description: "APK variant to build"
+        description: "Build variant"
         required: true
         default: "auto"
         type: choice
@@ -28,204 +26,388 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
-  build-apk:
-    name: Build, Verify & Package APK
+  build-android:
+    name: Test, shrink, verify & package Android artifacts
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Android SDK & install API 36.1
-        uses: android-actions/setup-android@v3
+      - name: Set up Android SDK 36.1
+        uses: android-actions/setup-android@v4
         with:
-          packages: |
+          packages: >-
             platform-tools
             build-tools;36.0.0
-            platforms;android-36
-
-      - name: Ensure Android 36.1 SDK & accept licenses
-        run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platforms;android-36.1" || sdkmanager "platforms;android-36"
-          sdkmanager "build-tools;36.0.0" "platform-tools"
-
-      - name: Ensure Gradle Wrapper is executable
-        run: chmod +x gradlew
+            platforms;android-36.1
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
-      - name: Prepare debug signing keystore
+      - name: Plan build and validate version
+        id: plan
+        env:
+          REQUESTED_VARIANT: ${{ inputs.build_variant }}
+        shell: bash
         run: |
-          if [ -f "debug.keystore.base64" ]; then
-            echo "Decoding repository debug.keystore.base64..."
-            base64 --decode debug.keystore.base64 > debug.keystore
-          elif [ ! -f "debug.keystore" ]; then
-            echo "Generating ephemeral debug.keystore..."
-            keytool -genkeypair -v \
-              -keystore debug.keystore \
-              -storepass android \
-              -alias androiddebugkey \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Android Debug,O=CellGuard,C=US"
+          set -euo pipefail
+
+          variant="${REQUESTED_VARIANT:-auto}"
+          app_version=$(sed -n 's/^VERSION_NAME=//p' version.properties | tr -d '\r')
+          version_code=$(sed -n 's/^VERSION_CODE=//p' version.properties | tr -d '\r')
+          if [[ -z "$app_version" || ! "$version_code" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::version.properties must contain a non-empty VERSION_NAME and a positive VERSION_CODE."
+            exit 1
           fi
 
-      - name: Run unit tests (Diagnosis Engine)
-        run: >
-          ./gradlew :app:testDebugUnitTest
-          --tests com.example.NetworkDiagnosisEngineTest
-          --tests com.example.ExampleUnitTest
-          --no-daemon
+          build_debug=false
+          build_release=false
+          require_signed_release=false
+          case "$variant" in
+            auto)
+              if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+                build_release=true
+                require_signed_release=true
+              else
+                build_debug=true
+                build_release=true
+              fi
+              ;;
+            debug)
+              build_debug=true
+              ;;
+            release)
+              if [[ "$GITHUB_EVENT_NAME" != "workflow_dispatch" || "$GITHUB_REF_NAME" != "main" ]]; then
+                echo "::error::A manual production release build is allowed only from the main branch."
+                exit 1
+              fi
+              build_release=true
+              require_signed_release=true
+              ;;
+            *)
+              echo "::error::Unsupported build variant: $variant"
+              exit 1
+              ;;
+          esac
 
-      - name: Build installable Debug APK
-        if: ${{ inputs.build_variant != 'release' }}
-        run: ./gradlew :app:assembleDebug --no-daemon
-
-      - name: Determine Release signing availability
-        id: release_check
-        env:
-          HAS_KEYSTORE: ${{ secrets.KEYSTORE_BASE64 != '' }}
-          HAS_STORE_PASS: ${{ secrets.STORE_PASSWORD != '' }}
-          HAS_KEY_PASS: ${{ secrets.KEY_PASSWORD != '' }}
-        run: |
-          if [ "$HAS_KEYSTORE" = "true" ] && [ "$HAS_STORE_PASS" = "true" ] && [ "$HAS_KEY_PASS" = "true" ]; then
-            echo "can_sign_release=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "can_sign_release=false" >> "$GITHUB_OUTPUT"
-            if [ "${{ inputs.build_variant }}" = "release" ]; then
-              echo "::error::Release build requested but KEYSTORE_BASE64, STORE_PASSWORD, or KEY_PASSWORD secrets are missing."
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            expected_tag="v${app_version}"
+            if [[ "$GITHUB_REF_NAME" != "$expected_tag" ]]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match app version $expected_tag."
               exit 1
             fi
+            git fetch --no-tags origin main
+            if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+              echo "::error::Release tags must point to a commit reachable from origin/main."
+              exit 1
+            fi
+            version_label="$app_version"
+          else
+            version_label="${app_version}-build-${GITHUB_RUN_NUMBER}-${GITHUB_SHA:0:7}"
           fi
 
-      - name: Decode Release keystore
-        if: steps.release_check.outputs.can_sign_release == 'true'
+          {
+            echo "app_version=$app_version"
+            echo "version_code=$version_code"
+            echo "version_label=$version_label"
+            echo "build_debug=$build_debug"
+            echo "build_release=$build_release"
+            echo "require_signed_release=$require_signed_release"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check production release signing configuration
+        id: signing
+        if: steps.plan.outputs.require_signed_release == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          echo "$KEYSTORE_BASE64" | base64 --decode > my-upload-key.jks
-
-      - name: Build signed Release APK
-        if: steps.release_check.outputs.can_sign_release == 'true'
-        env:
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: ./gradlew :app:assembleRelease --no-daemon
+        shell: bash
+        run: |
+          set -euo pipefail
 
-      - name: Package & verify APK device prerequisites and signatures
+          configured=0
+          [[ -n "$KEYSTORE_BASE64" ]] && configured=$((configured + 1))
+          [[ -n "$STORE_PASSWORD" ]] && configured=$((configured + 1))
+          [[ -n "$KEY_PASSWORD" ]] && configured=$((configured + 1))
+
+          if [[ "$configured" -eq 3 ]]; then
+            can_sign=true
+          elif [[ "$configured" -eq 0 ]]; then
+            can_sign=false
+          else
+            echo "::error::Release signing secrets are incomplete. Configure KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD together."
+            exit 1
+          fi
+
+          if [[ "${{ steps.plan.outputs.require_signed_release }}" == "true" && "$can_sign" != "true" ]]; then
+            echo "::error::A signed release was requested, but release signing secrets are not configured."
+            exit 1
+          fi
+
+          echo "can_sign=$can_sign" >> "$GITHUB_OUTPUT"
+
+      - name: Decode release keystore
+        if: steps.plan.outputs.build_release == 'true' && steps.signing.outputs.can_sign == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/cellguard-upload.jks"
+          chmod 600 "$RUNNER_TEMP/cellguard-upload.jks"
+          keytool -list -keystore "$RUNNER_TEMP/cellguard-upload.jks" \
+            -storepass "${{ secrets.STORE_PASSWORD }}" > /dev/null
+
+      - name: Create ephemeral CI release keystore
+        if: steps.plan.outputs.build_release == 'true' && steps.signing.outputs.can_sign != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          keytool -genkeypair -noprompt \
+            -keystore "$RUNNER_TEMP/cellguard-ci.jks" \
+            -storetype JKS \
+            -storepass cellguard-ci-only \
+            -alias upload \
+            -keypass cellguard-ci-only \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 30 \
+            -dname "CN=CellGuard CI, O=CellGuard, C=US"
+          chmod 600 "$RUNNER_TEMP/cellguard-ci.jks"
+
+      - name: Run unit tests
+        shell: bash
+        run: |
+          set +e
+          ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace 2>&1 | tee "$RUNNER_TEMP/unit-tests.log"
+          test_status=${PIPESTATUS[0]}
+          set -e
+          if [[ "$test_status" -ne 0 ]]; then
+            diagnostic=$(grep -E '(^e: | error: |FAILURE:|What went wrong:|Execution failed|FAILED|\.kt:)' \
+              "$RUNNER_TEMP/unit-tests.log" | tail -n 80 || true)
+            if [[ -z "$diagnostic" ]]; then
+              diagnostic=$(tail -n 80 "$RUNNER_TEMP/unit-tests.log")
+            fi
+            diagnostic=${diagnostic//'%'/'%25'}
+            diagnostic=${diagnostic//$'\r'/'%0D'}
+            diagnostic=${diagnostic//$'\n'/'%0A'}
+            echo "::error title=Unit test build failed::$diagnostic"
+            exit "$test_status"
+          fi
+
+      - name: Run release lint
+        if: steps.plan.outputs.build_release == 'true'
+        run: ./gradlew :app:lintRelease --no-daemon --stacktrace
+
+      - name: Build signed debug APK
+        if: steps.plan.outputs.build_debug == 'true'
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Build CI-signed R8 release APK and AAB
+        if: steps.plan.outputs.build_release == 'true' && steps.signing.outputs.can_sign != 'true'
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/cellguard-ci.jks
+          STORE_PASSWORD: cellguard-ci-only
+          KEY_PASSWORD: cellguard-ci-only
+          KEY_ALIAS: upload
+        run: >-
+          ./gradlew :app:assembleRelease :app:bundleRelease
+          --no-daemon --stacktrace
+
+      - name: Build signed R8 release APK and AAB
+        if: steps.plan.outputs.build_release == 'true' && steps.signing.outputs.can_sign == 'true'
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/cellguard-upload.jks
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: >-
+          ./gradlew :app:assembleRelease :app:bundleRelease
+          --no-daemon --stacktrace
+
+      - name: Verify R8 outputs
+        if: steps.plan.outputs.build_release == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapping_dir="app/build/outputs/mapping/release"
+          test -s "$mapping_dir/mapping.txt"
+          test -s "$mapping_dir/configuration.txt"
+          test -f "$mapping_dir/usage.txt"
+          echo "R8 mapping, effective configuration, and removed-code report are present."
+
+      - name: Package and verify artifacts
         id: package
+        env:
+          VERSION_LABEL: ${{ steps.plan.outputs.version_label }}
+          BUILD_DEBUG: ${{ steps.plan.outputs.build_debug }}
+          BUILD_RELEASE: ${{ steps.plan.outputs.build_release }}
+          CAN_SIGN_RELEASE: ${{ steps.signing.outputs.can_sign }}
+        shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
 
-          VERSION_LABEL="${GITHUB_REF_NAME#v}"
-          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
-            VERSION_LABEL="build-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
-          fi
-          echo "version_label=${VERSION_LABEL}" >> "$GITHUB_OUTPUT"
+          build_tools_dir=$(find "${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools" \
+            -mindepth 1 -maxdepth 1 -type d -print | sort -V | tail -n 1)
+          apksigner="$build_tools_dir/apksigner"
+          aapt2="$build_tools_dir/aapt2"
+          test -x "$apksigner"
+          test -x "$aapt2"
 
-          BUILD_TOOLS_DIR=$(ls -d "${ANDROID_SDK_ROOT:-$ANDROID_HOME}"/build-tools/* | sort -V | tail -n 1)
-          APKSIGNER="${BUILD_TOOLS_DIR}/apksigner"
-          AAPT2="${BUILD_TOOLS_DIR}/aapt2"
+          verify_apk() {
+            local source_file="$1"
+            local output_name="$2"
+            local should_be_signed="$3"
+            local destination="dist/$output_name"
+            cp "$source_file" "$destination"
 
-          collect_and_verify() {
-            local src="$1"
-            local out_name="$2"
-            local dest="dist/${out_name}"
-            cp "$src" "$dest"
+            local signature_note
+            if [[ "$should_be_signed" == "true" ]]; then
+              "$apksigner" verify --verbose --print-certs "$destination"
+              signature_note="Verified"
+            else
+              if "$apksigner" verify "$destination" > /dev/null 2>&1; then
+                echo "::error::$output_name was expected to be unsigned but contains a signature."
+                exit 1
+              fi
+              signature_note="Unsigned CI validation artifact (not installable)"
+            fi
 
-            echo "=== Verifying ${out_name} ==="
-            "$APKSIGNER" verify --verbose --print-certs "$dest"
-
-            local badging
-            badging=$("$AAPT2" dump badging "$dest")
-            local pkg_line sdk_min sdk_target size_mb
-            pkg_line=$(echo "$badging" | grep "^package:" | head -n 1 || true)
-            sdk_min=$(echo "$badging" | grep -E "^(sdkVersion|minSdkVersion):" | head -n 1 || echo "sdkVersion:'24'")
-            sdk_target=$(echo "$badging" | grep "^targetSdkVersion:" | head -n 1 || echo "targetSdkVersion:'36'")
-            size_mb=$(awk "BEGIN {printf \"%.2f MB\", $(stat -c%s "$dest")/1048576}")
+            local badging package_line min_sdk target_sdk size_mb
+            badging=$("$aapt2" dump badging "$destination")
+            package_line=$(grep '^package:' <<< "$badging" | head -n 1)
+            min_sdk=$(grep -E '^(sdkVersion|minSdkVersion):' <<< "$badging" | head -n 1)
+            target_sdk=$(grep '^targetSdkVersion:' <<< "$badging" | head -n 1)
+            size_mb=$(awk "BEGIN {printf \"%.2f MB\", $(stat -c%s "$destination")/1048576}")
 
             {
-              echo "### ${out_name}"
-              echo "- **Size:** ${size_mb}"
-              echo "- **Package:** \`${pkg_line}\`"
-              echo "- **Min SDK:** \`${sdk_min}\` (Android 7.0+ compatible)"
-              echo "- **Target SDK:** \`${sdk_target}\`"
-              echo "- **Architecture:** Universal APK (arm64-v8a / armeabi-v7a / x86_64 — pure Kotlin/Compose)"
-              echo "- **Signature:** Verified by \`apksigner\` (v1/v2/v3)"
-              echo ""
+              echo "### $output_name"
+              echo "- **Size:** $size_mb"
+              echo "- **Package:** \`$package_line\`"
+              echo "- **Minimum SDK:** \`$min_sdk\`"
+              echo "- **Target SDK:** \`$target_sdk\`"
+              echo "- **Signature:** $signature_note"
+              echo
             } >> "$GITHUB_STEP_SUMMARY"
           }
 
-          echo "## CellGuard Android APK Verification Report" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "## CellGuard Android build report"
+            echo
+            echo "- **Version:** $VERSION_LABEL"
+            echo "- **Release optimization:** R8 + resource shrinking"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
 
-          if [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
-            collect_and_verify \
-              "app/build/outputs/apk/debug/app-debug.apk" \
-              "CellGuard-${VERSION_LABEL}-debug.apk"
+          if [[ "$BUILD_DEBUG" == "true" ]]; then
+            debug_apk="app/build/outputs/apk/debug/app-debug.apk"
+            test -f "$debug_apk"
+            verify_apk "$debug_apk" "CellGuard-${VERSION_LABEL}-debug.apk" true
           fi
 
-          if [ -f "app/build/outputs/apk/release/app-release.apk" ]; then
-            collect_and_verify \
-              "app/build/outputs/apk/release/app-release.apk" \
-              "CellGuard-${VERSION_LABEL}-release.apk"
+          if [[ "$BUILD_RELEASE" == "true" ]]; then
+            mapfile -t release_apks < <(find app/build/outputs/apk/release \
+              -maxdepth 1 -type f -name '*.apk' -print)
+            if [[ "${#release_apks[@]}" -ne 1 ]]; then
+              echo "::error::Expected exactly one release APK, found ${#release_apks[@]}."
+              exit 1
+            fi
+
+            release_aab="app/build/outputs/bundle/release/app-release.aab"
+            test -f "$release_aab"
+
+            if [[ "$CAN_SIGN_RELEASE" == "true" ]]; then
+              release_suffix="release"
+            else
+              release_suffix="release-ci"
+            fi
+            verify_apk \
+              "${release_apks[0]}" \
+              "CellGuard-${VERSION_LABEL}-${release_suffix}.apk" \
+              true
+
+            jarsigner_output=$(jarsigner -verify -certs "$release_aab" 2>&1)
+            if ! grep -Fq 'jar verified.' <<< "$jarsigner_output"; then
+              echo "$jarsigner_output"
+              echo "::error::The release AAB signature could not be verified."
+              exit 1
+            fi
+            cp "$release_aab" "dist/CellGuard-${VERSION_LABEL}-${release_suffix}.aab"
+
+            mapping_dir="app/build/outputs/mapping/release"
+            mapping_files=()
+            for file in mapping.txt configuration.txt seeds.txt usage.txt resources.txt; do
+              [[ -f "$mapping_dir/$file" ]] && mapping_files+=("$mapping_dir/$file")
+            done
+            zip -q -j "dist/CellGuard-${VERSION_LABEL}-r8-mapping.zip" "${mapping_files[@]}"
           fi
 
-          (cd dist && sha256sum *.apk > SHA256SUMS.txt)
+          (
+            cd dist
+            shopt -s nullglob
+            release_files=( *.apk *.aab )
+            if [[ "${#release_files[@]}" -eq 0 ]]; then
+              echo "No APK or AAB files were packaged." >&2
+              exit 1
+            fi
+            sha256sum "${release_files[@]}" > SHA256SUMS.txt
+          )
           cat dist/SHA256SUMS.txt
 
-          if [ "${{ steps.release_check.outputs.can_sign_release }}" != "true" ]; then
+          if [[ "$BUILD_RELEASE" == "true" && "$CAN_SIGN_RELEASE" != "true" ]]; then
             {
-              echo "> **Note:** Signed Release APK was skipped because \`KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, and \`KEY_PASSWORD\` repository secrets are not set. The Debug APK above is fully signed and directly installable on Android devices."
+              echo "> The \`release-ci\` APK/AAB uses a temporary CI-only key because production signing secrets are not configured. It is suitable for testing R8 behavior, but must never be published and cannot update a production-signed installation."
+              echo
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Cleanup sensitive keystore files
+      - name: Remove release keystores
         if: always()
-        run: rm -f my-upload-key.jks debug.keystore
+        run: rm -f "$RUNNER_TEMP/cellguard-upload.jks" "$RUNNER_TEMP/cellguard-ci.jks"
 
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+      - name: Upload Android build artifacts
+        uses: actions/upload-artifact@v7
         with:
-          name: CellGuard-APK-${{ steps.package.outputs.version_label }}
+          name: CellGuard-Android-${{ steps.plan.outputs.version_label }}
           path: dist/*
           retention-days: 30
           if-no-files-found: error
 
-      - name: Publish GitHub Release on version tag
+      - name: Publish signed GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: CellGuard ${{ github.ref_name }}
           generate_release_notes: true
+          fail_on_unmatched_files: true
           files: |
-            dist/*.apk
+            dist/CellGuard-${{ steps.plan.outputs.version_label }}-release.apk
+            dist/CellGuard-${{ steps.plan.outputs.version_label }}-release.aab
             dist/SHA256SUMS.txt
           body: |
-            ## CellGuard ${{ github.ref_name }} — Installable Android APK
+            ## CellGuard ${{ github.ref_name }}
 
-            ### Device Prerequisites
-            - **Android Version:** Android 7.0 (API 24) through Android 16 (API 36)
-            - **Architecture:** Universal (ARM64, ARMv7, x86_64)
-            - **Root Required:** No (100% Rootless)
-            - **Permissions (Optional / Runtime):** Fine Location (for Cell ID, PCI, Band & dBm telemetry), Phone State (for 5G/LTE network type), Notifications (for ongoing session & quality alerts)
+            R8-optimized, resource-shrunk Android release.
+
+            ### Device prerequisites
+            - Android 7.0 (API 24) or newer
+            - No root access required
+            - Universal APK (pure Kotlin/Compose; no native ABI restriction)
 
             ### Installation
-            1. Download the `.apk` file below on your Android device.
-            2. Enable **Install unknown apps** for your browser/file manager if prompted.
-            3. Open the APK to install **CellGuard**.
+            Download the release APK, verify it against `SHA256SUMS.txt`, and open it on the Android device. Android may ask you to allow installation from your browser or file manager.

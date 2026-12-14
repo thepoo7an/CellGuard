@@ -17,5 +17,9 @@ local.properties
 .env
 debug.keystore
 *.jks
+*.keystore
+*.p12
 my-upload-key.jks
+cellguard-upload.jks.base64
+/dist/
 .android-preview/
