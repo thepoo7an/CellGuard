@@ -27,14 +27,21 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WifiTethering
+import androidx.compose.material.icons.outlined.AccessibilityNew
 import androidx.compose.material.icons.outlined.DeviceThermostat
 import androidx.compose.material.icons.outlined.Router
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,8 +53,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -64,6 +75,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.thepoo7an.cellguard.R
 import io.github.thepoo7an.cellguard.domain.model.AdvicePriority
 import io.github.thepoo7an.cellguard.domain.model.HotspotState
+import io.github.thepoo7an.cellguard.domain.model.ModemModePhase
+import io.github.thepoo7an.cellguard.domain.model.ModemReadinessLevel
 import io.github.thepoo7an.cellguard.domain.model.MonitoringProfile
 import io.github.thepoo7an.cellguard.domain.model.OptimizationAdvice
 import io.github.thepoo7an.cellguard.domain.model.SessionStatus
@@ -101,27 +114,28 @@ fun DashboardScreen(
 ) {
   val state by viewModel.uiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
+  var showAdvanced by rememberSaveable { mutableStateOf(false) }
+  var showAccessibilityDisclosure by rememberSaveable { mutableStateOf(false) }
 
   LazyColumn(
     modifier = modifier.fillMaxSize().testTag("dashboard_screen"),
     contentPadding = PaddingValues(16.dp),
     verticalArrangement = Arrangement.spacedBy(14.dp),
   ) {
-    // Hero Session Radar Control Card
     item {
-      SessionControlHeroCard(
+      ModemModeHeroCard(
         state = state,
-        onSelectProfile = viewModel::selectProfile,
-        onStart = viewModel::startSession,
-        onPause = viewModel::pauseSession,
-        onResume = viewModel::resumeSession,
-        onStop = viewModel::stopSession,
+        onPrepare = {
+          runCatching { context.startActivity(viewModel.prepareModemMode()) }
+        },
+        onStop = {
+          runCatching { context.startActivity(viewModel.stopModemMode()) }
+        },
+        onEnableOneTap = { showAccessibilityDisclosure = true },
         onRefresh = viewModel::refreshHotspotAndNetwork,
-        onViewActiveReport = { state.activeSession?.id?.let(onOpenActiveReport) },
       )
     }
 
-    // Non-blocking Permission Rationale Card if needed (AC-02)
     if (missingPermissionsSummary != null) {
       item {
         PermissionPromptCard(
@@ -131,7 +145,6 @@ fun DashboardScreen(
       }
     }
 
-    // Live P1 Alerts Stack
     items(state.liveAlerts, key = { it.id }) { alert ->
       AnimatedVisibility(visible = true) {
         AlertBannerCard(
@@ -141,36 +154,253 @@ fun DashboardScreen(
       }
     }
 
-    // Signal Radar + Internet Path Split Card
     item {
-      SignalAndInternetCard(state = state)
-    }
-
-    if (state.optimizationAdvice.isNotEmpty()) {
-      item {
-        OptimizationAdviceCard(
-          advice = state.optimizationAdvice,
-          onOpenMobileNetworkSettings = {
-            runCatching { context.startActivity(viewModel.createMobileNetworkSettingsIntent()) }
-          },
+      OutlinedButton(
+        onClick = { showAdvanced = !showAdvanced },
+        modifier = Modifier.fillMaxWidth().testTag("toggle_advanced_dashboard"),
+        border = BorderStroke(1.dp, RadarOutline),
+      ) {
+        Icon(
+          imageVector = if (showAdvanced) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+          contentDescription = null,
         )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(if (showAdvanced) "Hide advanced monitoring" else "Advanced monitoring & diagnostics")
       }
     }
 
-    // Hotspot Monitor Card (CG-05 Honest Rootless Reporting)
-    item {
-      HotspotStatusCard(
-        state = state,
-        onOpenHotspotSettings = { launchHotspotSettings(context, viewModel) },
-      )
-    }
+    if (showAdvanced) {
+      item {
+        SessionControlHeroCard(
+          state = state,
+          onSelectProfile = viewModel::selectProfile,
+          onStart = viewModel::startSession,
+          onPause = viewModel::pauseSession,
+          onResume = viewModel::resumeSession,
+          onStop = viewModel::stopSession,
+          onRefresh = viewModel::refreshHotspotAndNetwork,
+          onViewActiveReport = { state.activeSession?.id?.let(onOpenActiveReport) },
+        )
+      }
 
-    // Quick Stability Probe + Live Latency Sparkline
-    item {
-      QuickStabilityCard(
-        state = state,
-        onRunQuickProbe = viewModel::runQuickProbe,
-        onOpenDiagnostics = onOpenDiagnostics,
+      item {
+        SignalAndInternetCard(state = state)
+      }
+
+      if (state.optimizationAdvice.isNotEmpty()) {
+        item {
+          OptimizationAdviceCard(
+            advice = state.optimizationAdvice,
+            onOpenMobileNetworkSettings = {
+              runCatching { context.startActivity(viewModel.createMobileNetworkSettingsIntent()) }
+            },
+          )
+        }
+      }
+
+      item {
+        HotspotStatusCard(
+          state = state,
+          onOpenHotspotSettings = { launchHotspotSettings(context, viewModel) },
+        )
+      }
+
+      item {
+        QuickStabilityCard(
+          state = state,
+          onRunQuickProbe = viewModel::runQuickProbe,
+          onOpenDiagnostics = onOpenDiagnostics,
+        )
+      }
+    }
+  }
+
+  if (showAccessibilityDisclosure) {
+    AlertDialog(
+      onDismissRequest = { showAccessibilityDisclosure = false },
+      title = { Text("Enable one-tap Hotspot control?") },
+      text = {
+        Text(
+          "This optional Accessibility service acts only after you press CellGuard's Modem Mode button, only inside English Android Settings, and only for 20 seconds. It searches for the Hotspot row or switch and clicks it. CellGuard does not collect or store screen content. You can disable the service at any time."
+        )
+      },
+      confirmButton = {
+        TextButton(
+          onClick = {
+            showAccessibilityDisclosure = false
+            runCatching { context.startActivity(viewModel.createAccessibilitySettingsIntent()) }
+          },
+        ) {
+          Text("Open Accessibility settings")
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { showAccessibilityDisclosure = false }) {
+          Text("Use standard mode")
+        }
+      },
+    )
+  }
+}
+
+@Composable
+private fun ModemModeHeroCard(
+  state: DashboardUiState,
+  onPrepare: () -> Unit,
+  onStop: () -> Unit,
+  onEnableOneTap: () -> Unit,
+  onRefresh: () -> Unit,
+) {
+  val modem = state.modemMode
+  val accent = when (modem.phase) {
+    ModemModePhase.ACTIVE -> SignalEmerald
+    ModemModePhase.ATTENTION_REQUIRED -> FaultCrimson
+    ModemModePhase.PREPARING, ModemModePhase.WAITING_FOR_SYSTEM -> TacticalAmber
+    ModemModePhase.READY -> TacticalAmber
+  }
+  val statusBackground = when (modem.phase) {
+    ModemModePhase.ACTIVE -> SignalEmeraldContainer
+    ModemModePhase.ATTENTION_REQUIRED -> FaultCrimsonContainer
+    else -> TacticalAmberContainer
+  }
+
+  Surface(
+    modifier = Modifier.fillMaxWidth().testTag("modem_mode_card"),
+    shape = MaterialTheme.shapes.large,
+    color = RadarSurface,
+    border = BorderStroke(1.dp, accent.copy(alpha = 0.75f)),
+  ) {
+    Column(modifier = Modifier.padding(18.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(
+            imageVector = Icons.Filled.WifiTethering,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(28.dp),
+          )
+          Spacer(modifier = Modifier.width(10.dp))
+          Column {
+            Text(
+              text = "MODEM MODE",
+              style = MaterialTheme.typography.labelMedium,
+              color = TacticalAmber,
+            )
+            Text(
+              text = modem.title,
+              style = MaterialTheme.typography.titleLarge,
+              color = MaterialTheme.colorScheme.onSurface,
+            )
+          }
+        }
+        IconButton(onClick = onRefresh) {
+          Icon(
+            imageVector = Icons.Filled.Refresh,
+            contentDescription = "Refresh modem readiness",
+            tint = TextSecondary,
+          )
+        }
+      }
+
+      Spacer(modifier = Modifier.height(8.dp))
+      Text(modem.deviceLabel, style = MaterialTheme.typography.labelSmall, color = TextMuted)
+      Spacer(modifier = Modifier.height(4.dp))
+      Text(modem.detail, style = MaterialTheme.typography.bodyMedium, color = TextSecondary)
+      Spacer(modifier = Modifier.height(12.dp))
+
+      StatusPill(
+        text = when {
+          modem.hotspotActive -> "HOTSPOT ACTIVE"
+          modem.accessibilityEnabled -> "ONE-TAP READY"
+          else -> "MANUAL FALLBACK"
+        },
+        accentColor = accent,
+        containerColor = statusBackground,
+      )
+
+      Spacer(modifier = Modifier.height(14.dp))
+      Button(
+        onClick = if (modem.hotspotActive) onStop else onPrepare,
+        modifier = Modifier.fillMaxWidth().height(54.dp).testTag("modem_mode_primary_button"),
+        colors = ButtonDefaults.buttonColors(
+          containerColor = if (modem.hotspotActive) FaultCrimson else TacticalAmber,
+          contentColor = Color.White,
+        ),
+      ) {
+        Icon(
+          imageVector = if (modem.hotspotActive) Icons.Filled.PowerSettingsNew else Icons.Filled.WifiTethering,
+          contentDescription = null,
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+          if (modem.hotspotActive) {
+            "Stop Hotspot"
+          } else if (modem.accessibilityEnabled) {
+            "Prepare & Start Hotspot"
+          } else {
+            "Prepare & Open Hotspot"
+          }
+        )
+      }
+
+      if (!modem.accessibilityEnabled) {
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedButton(
+          onClick = onEnableOneTap,
+          modifier = Modifier.fillMaxWidth().testTag("enable_one_tap_hotspot"),
+          border = BorderStroke(1.dp, RadarOutline),
+        ) {
+          Icon(
+            imageVector = Icons.Outlined.AccessibilityNew,
+            contentDescription = null,
+            modifier = Modifier.size(18.dp),
+          )
+          Spacer(modifier = Modifier.width(7.dp))
+          Text("Enable optional one-tap control")
+        }
+      }
+
+      Spacer(modifier = Modifier.height(16.dp))
+      Text("READINESS", style = MaterialTheme.typography.labelMedium, color = TacticalAmber)
+      Spacer(modifier = Modifier.height(8.dp))
+      modem.checks.forEachIndexed { index, check ->
+        if (index > 0) Spacer(modifier = Modifier.height(9.dp))
+        val checkColor = when (check.level) {
+          ModemReadinessLevel.READY -> SignalEmerald
+          ModemReadinessLevel.WARNING -> TacticalAmber
+          ModemReadinessLevel.ACTION_REQUIRED -> FaultCrimson
+        }
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalAlignment = Alignment.Top,
+        ) {
+          Icon(
+            imageVector = if (check.level == ModemReadinessLevel.READY) {
+              Icons.Filled.CheckCircle
+            } else {
+              Icons.Filled.Warning
+            },
+            contentDescription = null,
+            tint = checkColor,
+            modifier = Modifier.size(18.dp),
+          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(check.label, style = MaterialTheme.typography.labelLarge, color = Color.White)
+            Text(check.detail, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+          }
+        }
+      }
+
+      Spacer(modifier = Modifier.height(10.dp))
+      Text(
+        text = "CellGuard can prepare and monitor the path, but it cannot increase modem RF power, bypass carrier limits, or disable thermal protection.",
+        style = MaterialTheme.typography.bodySmall,
+        color = TextMuted,
       )
     }
   }

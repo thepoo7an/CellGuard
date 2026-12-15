@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">CellGuard</string>
-    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_dashboard">Modem</string>
     <string name="nav_cellular">Cellular</string>
     <string name="nav_diagnostics">Diagnostics</string>
     <string name="nav_sessions">Sessions</string>
@@ -11,4 +11,6 @@
     <string name="notification_channel_alerts_desc">Alerts when internet validation drops, HTTPS responses slow, serving cells change, or device temperature rises.</string>
     <string name="disclaimer_download_scope">This test measures throughput from your phone to the selected test server only. It does not represent PSN, Xbox Live, or Steam CDN speeds.</string>
     <string name="disclaimer_hotspot_scope">Android restricts third-party apps from reading connected hotspot clients on most devices. CellGuard monitors your phone internet path independently and reports hotspot interface availability honestly.</string>
+    <string name="hotspot_accessibility_name">CellGuard one-tap Hotspot</string>
+    <string name="hotspot_accessibility_description">Optional one-tap mode for English Android 8 settings. CellGuard acts only after you press its Modem Mode button, only inside Android Settings, and only for 20 seconds to open or toggle the Hotspot control. It does not read, collect, or store screen content.</string>
 </resources>

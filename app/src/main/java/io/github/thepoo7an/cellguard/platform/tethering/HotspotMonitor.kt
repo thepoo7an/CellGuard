@@ -98,16 +98,15 @@ class HotspotMonitor(private val context: Context) {
   }
 
   fun createHotspotSettingsIntent(): Intent {
-    val tetherIntent = Intent().apply {
-      setClassName("com.android.settings", "com.android.settings.TetherSettings")
-      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val candidates = listOf(
+      Intent().setClassName("com.android.settings", "com.android.settings.TetherSettings"),
+      Intent("android.settings.TETHER_SETTINGS"),
+    )
+    val resolved = candidates.firstOrNull { candidate ->
+      candidate.resolveActivity(context.packageManager) != null
     }
-    return if (tetherIntent.resolveActivity(context.packageManager) != null) {
-      tetherIntent
-    } else {
-      Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-      }
+    return (resolved ?: Intent(Settings.ACTION_WIRELESS_SETTINGS)).apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
   }
 }

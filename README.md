@@ -1,6 +1,13 @@
 # CellGuard
 
-CellGuard is a rootless, offline-first Android utility for monitoring cellular radio telemetry, Android internet validation, hotspot stability, sequential HTTPS response probes, download throughput, and conservative root-cause diagnostics.
+CellGuard is a rootless, offline-first Android utility centered on **Modem Mode**: one primary action prepares the phone's cellular path, opens Android Hotspot controls, and then monitors signal, route, temperature, and tethering state. Detailed telemetry, sequential HTTPS probes, throughput tests, and conservative diagnostics remain available as advanced tools.
+
+## Modem Mode
+
+- **Standard mode** works without special access. On Android 8 it can disable Wi-Fi client mode after the user presses Prepare, then opens the system Hotspot page for one final manual switch tap.
+- **Optional one-tap mode** uses an Accessibility service the user must explicitly enable. A short-lived request allows CellGuard to interact only with English Hotspot controls inside `com.android.settings`; the request expires after 20 seconds and screen content is neither collected nor stored.
+- Direct tethering APIs require privileged Android permissions unavailable to a normal app. The manual system-control fallback therefore remains the reliable path when an OEM changes its Settings UI.
+- The initial automation target is the English ZenUI/Android 8 interface on the ASUS Zenfone 3 ZE520KL. Other devices always retain the standard fallback.
 
 ## Measurement and capability boundaries
 

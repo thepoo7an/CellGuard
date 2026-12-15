@@ -112,6 +112,7 @@ data class NetworkSnapshot(
   val transportType: String = "None",
   val hasCellularTransport: Boolean = false,
   val hasWifiTransport: Boolean = false,
+  val hasVpnTransport: Boolean = false,
   val downstreamKbps: Int? = null,
   val upstreamKbps: Int? = null,
   val isMetered: Boolean = true,

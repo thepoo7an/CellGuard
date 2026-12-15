@@ -12,6 +12,7 @@ import io.github.thepoo7an.cellguard.platform.connectivity.NetworkMonitor
 import io.github.thepoo7an.cellguard.platform.probes.NetworkProbeRunner
 import io.github.thepoo7an.cellguard.platform.telephony.CellularMonitor
 import io.github.thepoo7an.cellguard.platform.tethering.HotspotMonitor
+import io.github.thepoo7an.cellguard.platform.tethering.ModemModeController
 
 class AppContainer(application: Application) {
   val database: CellGuardDatabase = CellGuardDatabase.getInstance(application)
@@ -26,6 +27,11 @@ class AppContainer(application: Application) {
   val cellularMonitor: CellularMonitor = CellularMonitor(application)
   val networkMonitor: NetworkMonitor = NetworkMonitor(application)
   val hotspotMonitor: HotspotMonitor = HotspotMonitor(application)
+  val modemModeController: ModemModeController = ModemModeController(
+    context = application,
+    networkMonitor = networkMonitor,
+    hotspotMonitor = hotspotMonitor,
+  )
   val probeRunner: NetworkProbeRunner = NetworkProbeRunner()
   val diagnosisEngine: NetworkDiagnosisEngine = NetworkDiagnosisEngine()
   val connectionAdvisor: ConnectionAdvisor = ConnectionAdvisor()
