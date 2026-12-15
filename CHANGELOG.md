@@ -2,7 +2,9 @@
 
 All notable changes to CellGuard are documented here.
 
-## 1.1.0 — Unreleased
+## Unreleased
+
+## 1.1.0-rc.1 — 2026-12-14
 
 ### Added
 - A Modem Mode-first dashboard for preparing the phone's cellular path and opening Hotspot controls with one primary action.

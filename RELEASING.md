@@ -49,6 +49,16 @@ Copy that file's content into the GitHub secret, then securely delete the tempor
 
    If signed Git tags are not configured, use an annotated tag (`git tag -a`) instead.
 
+## Prerelease candidates
+
+For device validation before a stable release, use a SemVer prerelease suffix such as
+`1.1.0-rc.1` in `VERSION_NAME` and push the matching tag (`v1.1.0-rc.1`). Tags containing a
+hyphen are published as GitHub Pre-releases and never replace the latest stable release.
+
+Every installable candidate still needs a unique, increasing `VERSION_CODE`. After an RC has
+been installed, increment `VERSION_CODE` again before publishing the final `1.1.0` build so
+Android accepts it as an update. Never move or reuse an RC tag for different binaries.
+
 ## Automated publication gates
 
 A tag build stops before publication unless all of these are true:

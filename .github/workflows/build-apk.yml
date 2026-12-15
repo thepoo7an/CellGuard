@@ -394,6 +394,7 @@ jobs:
         with:
           name: CellGuard ${{ github.ref_name }}
           generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
           files: |
             dist/CellGuard-${{ steps.plan.outputs.version_label }}-release.apk
