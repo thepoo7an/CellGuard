@@ -8,6 +8,7 @@ import io.github.thepoo7an.cellguard.data.local.SessionEntity
 import io.github.thepoo7an.cellguard.domain.model.CellularSnapshot
 import io.github.thepoo7an.cellguard.domain.model.HotspotSnapshot
 import io.github.thepoo7an.cellguard.domain.model.LiveAlertBanner
+import io.github.thepoo7an.cellguard.domain.model.ModemModeState
 import io.github.thepoo7an.cellguard.domain.model.MonitoringProfile
 import io.github.thepoo7an.cellguard.domain.model.NetworkSnapshot
 import io.github.thepoo7an.cellguard.domain.model.OptimizationAdvice
@@ -32,12 +33,13 @@ data class DashboardUiState(
   val liveLatencyHistory: List<Double> = emptyList(),
   val optimizationAdvice: List<OptimizationAdvice> = emptyList(),
   val isQuickProbing: Boolean = false,
+  val modemMode: ModemModeState = ModemModeState(),
 )
 
 class DashboardViewModel(private val container: AppContainer) : ViewModel() {
   private val _isQuickProbing = MutableStateFlow(false)
 
-  private val telemetryFlow = combine(
+  private val baseTelemetryFlow = combine(
     container.cellularMonitor.snapshot,
     container.networkMonitor.snapshot,
     container.hotspotMonitor.snapshot,
@@ -51,6 +53,13 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
       activeSession = session,
       selectedProfile = profile,
     )
+  }
+
+  private val telemetryFlow = combine(
+    baseTelemetryFlow,
+    container.modemModeController.state,
+  ) { base, modemMode ->
+    base.copy(modemMode = modemMode)
   }
 
   private val metricsFlow = combine(
@@ -93,6 +102,7 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
 
   fun onResumeTelemetry() {
     container.sessionCoordinator.onAppForegrounded()
+    container.modemModeController.refresh()
   }
 
   fun onAppBackgrounded() {
@@ -125,9 +135,15 @@ class DashboardViewModel(private val container: AppContainer) : ViewModel() {
 
   fun refreshHotspotAndNetwork() {
     container.cellularMonitor.refreshCellInfo(force = true)
-    container.networkMonitor.refreshNow()
-    container.hotspotMonitor.refresh()
+    container.modemModeController.refresh()
   }
+
+  fun prepareModemMode() = container.modemModeController.prepareAndCreateHotspotIntent()
+
+  fun stopModemMode() = container.modemModeController.stopAndCreateHotspotIntent()
+
+  fun createAccessibilitySettingsIntent() =
+    container.modemModeController.createAccessibilitySettingsIntent()
 
   fun runQuickProbe() {
     if (_isQuickProbing.value) return

@@ -117,6 +117,7 @@ class NetworkMonitor(private val context: Context) {
       transportType = transportLabel,
       hasCellularTransport = hasCellular,
       hasWifiTransport = hasWifi,
+      hasVpnTransport = hasVpn,
       downstreamKbps = caps?.linkDownstreamBandwidthKbps?.takeIf { it > 0 },
       upstreamKbps = caps?.linkUpstreamBandwidthKbps?.takeIf { it > 0 },
       isMetered = isMetered,

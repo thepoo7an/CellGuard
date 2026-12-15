@@ -15,15 +15,15 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CellTower
-import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material.icons.outlined.CellTower
-import androidx.compose.material.icons.outlined.Dashboard
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.NetworkCheck
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.WifiTethering
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -90,7 +90,7 @@ private data class TopLevelDestination(
 )
 
 private val TopDestinations = listOf(
-  TopLevelDestination(ROUTE_DASHBOARD, "Dashboard", Icons.Filled.Dashboard, Icons.Outlined.Dashboard),
+  TopLevelDestination(ROUTE_DASHBOARD, "Modem", Icons.Filled.WifiTethering, Icons.Outlined.WifiTethering),
   TopLevelDestination(ROUTE_CELLULAR, "Cellular", Icons.Filled.CellTower, Icons.Outlined.CellTower),
   TopLevelDestination(ROUTE_DIAGNOSTICS, "Diagnostics", Icons.Filled.NetworkCheck, Icons.Outlined.NetworkCheck),
   TopLevelDestination(ROUTE_SESSIONS, "Sessions", Icons.Filled.History, Icons.Outlined.History),
